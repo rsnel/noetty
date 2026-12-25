@@ -1,0 +1,128 @@
+#!/usr/bin/env python3
+"""Runs cnoeta with the real noeta in a pseudo terminal, against mock.py.
+usage: test.py CNOETA NOETA   (CNOETA may be 'valgrind ... ./cnoeta')"""
+import glob, json, os, pty, re, select, shlex, signal, struct, subprocess, sys, tempfile, termios, time, fcntl, socket
+
+here = os.path.dirname(os.path.abspath(__file__))
+cnoeta, noeta = shlex.split(sys.argv[1]), sys.argv[2]
+slow = 5 if len(cnoeta) > 1 else 1
+tmp = tempfile.mkdtemp(prefix="cnoeta-test-")
+os.makedirs(tmp + "/home"); os.makedirs(tmp + "/work")
+with socket.socket() as s:
+    s.bind(("127.0.0.1", 0)); port = s.getsockname()[1]
+mock = subprocess.Popen([sys.executable, here + "/mock.py", str(port), tmp + "/mock.log"])
+KEY = "sk-very-secret-key"
+env = {k: v for k, v in os.environ.items() if not k.startswith(("NOETA", "XDG"))}
+env.update(HOME=tmp + "/home", TERM="xterm-256color", NOETA_API_KEY=KEY,
+           NOETA_MODEL="claude-sonnet-5-5", NOETA_BASE_URL=f"http://127.0.0.1:{port}")
+failed = 0
+
+class Session:
+    def __init__(self, *args, **extra):
+        self.out = b""
+        self.pid, self.fd = pty.fork()
+        if not self.pid:
+            os.chdir(tmp + "/work")
+            os.execvpe(cnoeta[0], [*cnoeta, "-n", noeta, *args], {**env, **extra})
+        fcntl.ioctl(self.fd, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 100, 0, 0))
+        self.mark = 0
+    def read(self, t):
+        if select.select([self.fd], [], [], t)[0]:
+            try: self.out += os.read(self.fd, 65536)
+            except OSError: return False
+        return True
+    def wait(self, what, t=20):
+        end = time.time() + t*slow
+        while time.time() < end:
+            i = self.out.find(what.encode(), self.mark)
+            if i >= 0: self.mark = i + len(what.encode()); return True
+            if not self.read(0.2): break
+        print("   not seen:", what, "\n", self.out[-1500:].decode(errors="replace")); return False
+    def idle(self, t=0.5):
+        end = time.time() + t*slow
+        while time.time() < end: self.read(0.1)
+    def send(self, s): os.write(self.fd, s.encode())
+    def rss(self): return int(re.search(r"VmRSS:\s+(\d+)", open(f"/proc/{self.pid}/status").read())[1])
+    def close(self):
+        self.send("\x04"); end = time.time() + 20*slow
+        while time.time() < end:
+            pid, status = os.waitpid(self.pid, os.WNOHANG)
+            if pid: self.read(0.1); return status
+            self.read(0.1)
+        os.kill(self.pid, 9); return -1
+
+def check(name, ok):
+    global failed
+    failed += not ok
+    print("ok  " if ok else "FAIL", name, flush=True)
+
+def log(): return [json.loads(l) for l in open(max(glob.glob(tmp + "/home/.local/state/cnoeta/*.jsonl"), key=os.path.getmtime))]
+
+try:
+    s = Session("--permission-mode", "default")
+    check("starts", s.wait("/help for help") and s.wait("> "))
+    s.send("hello\r")
+    check("reply", s.wait("Hello from") and s.wait("the mock.") and s.wait("1 call") and s.wait("> "))
+    check("escape sequences are defused", b"\x1b]52" not in s.out and b"^[]52;c;" in s.out)
+    s.send("\x1b[200~first line\nsecond line\x1b[201~"); s.idle(); s.send("\r")
+    check("paste of two lines is one prompt", s.wait("the mock.") and s.wait("> "))
+    check("  and reaches the model", any("first line\\nsecond line" in json.dumps(r["body"]) for r in log() if r["type"] == "request"))
+
+    s.send("DOTOOL\r")
+    check("asks permission", s.wait("allow?"))
+    check("shows control characters in the command", b"echo ^[[31mred" in s.out)
+    s.idle(); s.send("n\r")
+    check("denied", s.wait("The tool said") and s.wait("> ") and not os.path.exists(tmp + "/work/made_by_tool"))
+    s.send("DOTOOL\ry\r")          # the y comes before the question
+    check("asks again", s.wait("allow?")); s.idle(1.5)
+    check("an early y does not approve", not os.path.exists(tmp + "/work/made_by_tool"))
+    s.send("y\r")
+    check("allowed", s.wait("The tool said") and s.wait("> ") and os.path.exists(tmp + "/work/made_by_tool"))
+    s.send("DOASK\r")
+    check("question", s.wait("2. Blue") and s.wait("answer")); s.idle(); s.send("2\r")
+    check("  answered", s.wait("The tool said") and s.wait("> "))
+    check("  the model gets the label", any('Which colour?\\"=\\"Blue' in json.dumps(r["body"]) for r in log() if r["type"] == "request"))
+
+    s.send("SLOW\r"); s.wait("tick5"); s.send("\x03")
+    check("ctrl-c interrupts", s.wait("interrupted") and s.wait("> ")); s.idle()
+    check("  the partial reply is logged", any(r.get("error") == "aborted" and "tick5" in r["body"] for r in log()))
+    s.send("half a line"); s.idle(); s.send("\x03"); s.idle(); s.send("hello again\r")
+    check("ctrl-c at the prompt clears it", s.wait("the mock.") and s.wait("> ") and "half a line" not in json.dumps(log()))
+    s.send("DROP\r")
+    check("cut connection is retried", s.wait("trying again", 40) and s.wait("> ", 60)) ; s.idle(1)
+    s.send("/mode plan\r"); check("/mode", s.wait("permission mode plan"))
+    s.send("/context\r"); check("/context", s.wait("tokens ("))
+    s.send("/nonsense\r"); s.idle(2)
+    s.wait("> ")
+    before = s.rss()
+    for i in range(6): s.send(f"BIG {i}\r"); s.wait("line 2999", 60); s.wait("in total")
+    s.idle()
+    print("     memory: %d kB, after 6 long answers %d kB" % (before, s.rss()))
+    check("no mouse mode, no alternate screen", not re.search(rb"\x1b\[\?(9|100\d|1015|1016|47|1047|1049)h", s.out))
+    status = s.close()
+    check("ends", status == 0)
+    sid = re.search(rb"-r (\w+)", s.out)[1].decode()
+
+    lines = log(); req = [r for r in lines if r["type"] == "request"]; resp = [r for r in lines if r["type"] == "response"]
+    seen = [json.loads(l) for l in open(tmp + "/mock.log")]
+    check("every request the model saw is logged", len([r for r in req if r["method"] == "POST"]) == len(seen))
+    check("every request has a response", sorted(r["n"] for r in req) == sorted(r["n"] for r in resp))
+    raw = open(max(glob.glob(tmp + "/home/.local/state/cnoeta/*.jsonl"), key=os.path.getmtime)).read()
+    bodies = [len(l[l.index(',"body":') + 8:-1].encode()) for l in raw.splitlines() if '"type":"request"' in l and '"method":"POST"' in l]
+    check("the bodies are logged byte for byte (length)", bodies == [x["len"] for x in seen])
+    check("the key reaches the model, but not the log", all(x["key"] == KEY for x in seen) and KEY not in raw)
+    f = max(glob.glob(tmp + "/home/.local/state/cnoeta/*.jsonl"), key=os.path.getmtime)
+    check("the log is private", os.stat(f).st_mode & 0o777 == 0o600)
+
+    s = Session("-r", sid); s.wait("> "); s.send("hello\r")
+    check("continue a session", s.wait("the mock.") and any("first line" in json.dumps(r["body"]) for r in log() if r["type"] == "request"))
+    s.wait("> "); s.close()
+    s = Session(NOETA_BASE_URL="http://127.0.0.1:1"); s.wait("> "); s.send("hello\r"); 
+    check("unreachable model is reported", s.wait("onnect", 30)); s.idle(1); s.send("\x03"); s.idle(1)
+    s.close()
+    check("  and logged", any(r.get("error") and r["type"] == "response" for r in log()))
+    s = Session("-L", "/dev/full/x"); s.idle(); check("bad log directory is fatal", b"fatal" in s.out)
+finally:
+    mock.kill()
+print("FAILED: %d" % failed if failed else "all ok", tmp)
+sys.exit(bool(failed))

@@ -1,0 +1,970 @@
+/* cnoeta.c - a small terminal front end for noeta
+ *
+ * Copyright (C) 2026  Rik Snel <rik@snel.it>
+ *
+ * This file is part of cnoeta.
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <http://www.gnu.org/licenses/>.
+ */
+#include <ctype.h>
+#include <fcntl.h>
+#include <signal.h>
+#include <time.h>
+#include <unistd.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <jansson.h>
+#include "verbose.h"
+#include "buf.h"
+#include "proxy.h"
+#include "ui.h"
+
+#define PROMPT		"\001\033[1m\002> \001\033[0m\002"
+#define ASK_PROMPT	"\001\033[1m\002allow? [y]es, [a]lways, [n]o, or say what to do instead: \001\033[0m\002"
+#define ANSWER_PROMPT	"\001\033[1m\002answer (number or text): \001\033[0m\002"
+
+#define RESULT_LINES	10	// of the output of a tool, the log has all of it
+#define INPUT_LINES	20	// of each argument of a tool
+#define ASK_GUARD	0.4	// seconds, a quicker answer was meant for something else
+#define QUIT_TIME	10	// seconds that noeta gets to stop by itself
+
+/* a question from noeta that waits for the user */
+typedef struct ask_s {
+	struct ask_s *next;
+	json_t *msg;		// the control_request
+	size_t question;	// index, for AskUserQuestion
+	json_t *answers;
+	int printed;
+} ask_t;
+
+static struct {
+	pid_t pid;
+	int in, out, err;
+	buf_t to, from, errs;
+	size_t scanned;
+} engine = { .in = -1, .out = -1, .err = -1 };
+
+static struct {
+	int busy, interrupted, quitting, killed;
+	int streamed;		// text of this reply was printed while it arrived
+	int thinking;
+	int asked;		// the last prompt was for an ask
+	double busy_since, quit_since, ask_since;
+	unsigned long requests;	// proxy_requests() at the start of this turn
+	unsigned long nrequest;	// for the ids of our control requests
+	int log_warned;
+	char *session, *mode, *model;
+	ask_t *asks;
+} st;
+
+static int sigpipe[2];
+
+static double now(void) {
+	struct timespec ts;
+
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return ts.tv_sec + ts.tv_nsec/1e9;
+}
+
+static void on_signal(int sig) {
+	int saved = errno;
+	char c = sig;
+
+	if (write(sigpipe[1], &c, 1) < 0) {} // full: then there is enough to do
+	errno = saved;
+}
+
+static void set_str(char **dst, const char *src) {
+	if (!src) return;
+	free(*dst);
+	*dst = estrdup(src);
+}
+
+static const char *str(const json_t *o, const char *key) {
+	const char *s = json_string_value(json_object_get(o, key));
+	return s?s:"";
+}
+
+static int is(const json_t *o, const char *key, const char *value) {
+	return !strcmp(str(o, key), value);
+}
+
+/* talking to noeta */
+
+// takes ownership of j
+static void engine_send(json_t *j) {
+	char *s;
+
+	if (!j) FATAL("not enough memory for a message to noeta");
+	if (!(s = json_dumps(j, JSON_COMPACT))) FATAL("not enough memory for a message to noeta");
+	json_decref(j);
+	buf_add(&engine.to, s, strlen(s));
+	buf_add(&engine.to, "\n", 1);
+	free(s);
+}
+
+// takes ownership of request
+static void send_control(json_t *request) {
+	char id[32];
+
+	snprintf(id, sizeof(id), "cnoeta-%lu", ++st.nrequest);
+	engine_send(json_pack("{ss,ss,so}", "type", "control_request",
+				"request_id", id, "request", request));
+}
+
+static void set_busy(int busy) {
+	if (busy && !st.busy) {
+		st.busy_since = now();
+		st.requests = proxy_requests();
+	}
+	st.busy = busy;
+	st.interrupted = 0;
+}
+
+static void interrupt(void) {
+	if (st.interrupted) return;
+	st.interrupted = 1;
+	send_control(json_pack("{ss}", "subtype", "interrupt"));
+}
+
+static void quit(void) {
+	if (st.quitting) return;
+	if (st.busy) interrupt();
+	st.quitting = 1;
+	st.quit_since = now();
+}
+
+static void engine_start(char **argv) {
+	int in[2], out[2], err[2];
+
+	if (pipe2(in, O_CLOEXEC) || pipe2(out, O_CLOEXEC) || pipe2(err, O_CLOEXEC))
+		FATAL_errno("pipe2()");
+	if ((engine.pid = fork()) < 0) FATAL_errno("fork()");
+	if (!engine.pid) {
+		// a session of its own, ctrl-c is for us
+		setsid();
+		signal(SIGPIPE, SIG_DFL);
+		if (dup2(in[0], 0) < 0 || dup2(out[1], 1) < 0 || dup2(err[1], 2) < 0) _exit(127);
+		execvp(argv[0], argv);
+		fprintf(stderr, "cannot start %s: %s (is noeta installed? see -n)\n",
+				argv[0], strerror(errno));
+		_exit(127);
+	}
+	close(in[0]);
+	close(out[1]);
+	close(err[1]);
+	engine.in = in[1];
+	engine.out = out[0];
+	engine.err = err[0];
+	// noeta may be busy writing to us, waiting for each other is no good
+	fcntl(engine.in, F_SETFL, O_NONBLOCK);
+}
+
+/* showing what happens */
+
+/* print at most max lines (0: everything), with an indent */
+static void print_block(style_t style, const char *s, int max, const char *indent) {
+	int n = 0;
+
+	ui_newline();
+	while (*s) {
+		size_t len = strcspn(s, "\n");
+		if (max && n == max) {
+			int more = 1;
+			while ((s = strchr(s, '\n')) && *++s) more++;
+			ui_printf(DIM, "%s... %d more line%s\n", indent, more, more == 1?"":"s");
+			return;
+		}
+		ui_printf(style, "%s%.*s\n", indent, (int)len, s);
+		s += len;
+		if (*s) s++;
+		n++;
+	}
+}
+
+static void print_input(const json_t *input, int max) {
+	const char *key;
+	json_t *v;
+
+	json_object_foreach((json_t*)input, key, v) {
+		char *dump = json_is_string(v)?NULL:json_dumps(v, JSON_ENCODE_ANY|JSON_INDENT(2));
+		const char *s = dump?dump:json_string_value(v);
+		style_t style = !strcmp(key, "old_string")?RED:
+			!strcmp(key, "new_string")?GREEN:PLAIN;
+		if (!s) s = "";
+		if (strchr(s, '\n')) {
+			ui_printf(DIM, "  %s:\n", key);
+			print_block(style, s, max, "    ");
+		} else {
+			ui_printf(DIM, "  %s: ", key);
+			ui_printf(style, "%s\n", s);
+		}
+		free(dump);
+	}
+}
+
+static void print_tool_result(const json_t *block) {
+	json_t *content = json_object_get(block, "content"), *b;
+	style_t style = json_is_true(json_object_get(block, "is_error"))?RED:DIM;
+	size_t i;
+
+	if (json_is_string(content)) {
+		print_block(style, json_string_value(content), RESULT_LINES, "  | ");
+		return;
+	}
+	json_array_foreach(content, i, b) {
+		if (is(b, "type", "text")) print_block(style, str(b, "text"), RESULT_LINES, "  | ");
+		else ui_printf(DIM, "  | (%s)\n", str(b, "type"));
+	}
+}
+
+static void on_stream_event(const json_t *ev) {
+	const char *type = str(ev, "type");
+	json_t *delta = json_object_get(ev, "delta");
+
+	if (!strcmp(type, "message_start")) {
+		// work can start without a prompt, if a background task is ready
+		if (!st.busy) set_busy(1);
+		if (st.streamed) {
+			ui_newline();
+			ui_printf(DIM, "(the reply was cut short, trying again)\n");
+		}
+		st.streamed = st.thinking = 0;
+	} else if (!strcmp(type, "content_block_delta")) {
+		const char *text = str(delta, "text"), *thinking = str(delta, "thinking");
+		if (*thinking) {
+			st.thinking = 1;
+			ui_text(DIM, thinking, strlen(thinking));
+		}
+		if (*text) {
+			if (st.thinking) ui_newline();
+			st.thinking = 0;
+			st.streamed = 1;
+			ui_text(PLAIN, text, strlen(text));
+		}
+	} else if (!strcmp(type, "content_block_stop")) ui_newline();
+}
+
+static void on_assistant(const json_t *message) {
+	json_t *b;
+	size_t i;
+
+	ui_newline();
+	json_array_foreach(json_object_get(message, "content"), i, b) {
+		if (is(b, "type", "text") && !st.streamed) {
+			ui_printf(PLAIN, "%s", str(b, "text"));
+			ui_newline();
+		} else if (is(b, "type", "tool_use")) {
+			ui_printf(CYAN, "* %s\n", str(b, "name"));
+			if (!is(b, "name", "AskUserQuestion"))
+				print_input(json_object_get(b, "input"), INPUT_LINES);
+		}
+	}
+	st.streamed = 0;
+}
+
+static void on_result(const json_t *msg) {
+	json_t *usage = json_object_get(msg, "usage"), *e;
+	long turns = json_integer_value(json_object_get(msg, "num_turns"));
+	size_t i;
+
+	ui_newline();
+	json_array_foreach(json_object_get(msg, "errors"), i, e)
+		ui_printf(RED, "%s\n", json_string_value(e)?json_string_value(e):"error");
+	if (turns) {
+		ui_printf(DIM, "-- %ld call%s, %lld in (%lld cached), %lld out, %.1f s, $%.4f in total\n",
+				turns, turns == 1?"":"s",
+				(long long)(json_integer_value(json_object_get(usage, "input_tokens")) +
+				json_integer_value(json_object_get(usage, "cache_creation_input_tokens")) +
+				json_integer_value(json_object_get(usage, "cache_read_input_tokens"))),
+				(long long)json_integer_value(json_object_get(usage, "cache_read_input_tokens")),
+				(long long)json_integer_value(json_object_get(usage, "output_tokens")),
+				json_integer_value(json_object_get(msg, "duration_ms"))/1000.0,
+				json_number_value(json_object_get(msg, "total_cost_usd")));
+		// a provider from config.toml has its own URL
+		if (proxy_requests() == st.requests)
+			ui_printf(RED, "warning: this did not pass through cnoeta, "
+					"so it is NOT in the log\n");
+	}
+	st.streamed = 0;
+	set_busy(0);
+}
+
+static void on_init(const json_t *msg) {
+	json_t *cmds = json_object_get(msg, "slash_commands"), *c;
+	static const char *own[] = { "/help", "/quit", "/exit", "/mode", "/model",
+		"/context", "/cost", "/log" };
+	size_t n = sizeof(own)/sizeof(own[0]), i;
+	char **words = ecalloc(n + json_array_size(cmds), sizeof(*words));
+
+	for (i = 0; i < n; i++) words[i] = estrdup(own[i]);
+	json_array_foreach(cmds, i, c)
+		words[n++] = easprintf("/%s", json_string_value(c)?json_string_value(c):"");
+	ui_set_commands(words, n);
+	set_str(&st.session, str(msg, "session_id"));
+	set_str(&st.mode, str(msg, "permissionMode"));
+	set_str(&st.model, str(msg, "model"));
+	proxy_log_note("session", "session_id", st.session);
+	ui_printf(BOLD, "cnoeta");
+	ui_printf(PLAIN, " (noeta %s) in %s\n", str(msg, "claude_code_version"), str(msg, "cwd"));
+	ui_printf(PLAIN, "model %s, permission mode %s%s\n", st.model, st.mode,
+			strcmp(st.mode, "bypassPermissions")?"":" (asks for almost nothing, see /mode)");
+	ui_printf(DIM, "log: %s\n/help for help\n", proxy_logfile());
+}
+
+static void on_system(const json_t *msg) {
+	const char *type = str(msg, "subtype");
+
+	if (!strcmp(type, "init")) on_init(msg);
+	else if (!strcmp(type, "status")) {
+		if (*str(msg, "permissionMode")) {
+			if (st.mode && strcmp(st.mode, str(msg, "permissionMode"))) {
+				ui_newline();
+				ui_printf(DIM, "permission mode %s\n", str(msg, "permissionMode"));
+			}
+			set_str(&st.mode, str(msg, "permissionMode"));
+		}
+	} else if (!strcmp(type, "local_command_output") || !strcmp(type, "informational"))
+		print_block(PLAIN, str(msg, "content"), 0, "");
+	else if (!strcmp(type, "compact_boundary")) {
+		ui_newline();
+		ui_printf(DIM, "(the conversation was compacted)\n");
+	} else if (!strcmp(type, "task_started")) {
+		ui_newline();
+		ui_printf(DIM, "(sub-agent %s started)\n", str(msg, "task_id"));
+	} else if (!strcmp(type, "task_notification")) {
+		ui_newline();
+		ui_printf(DIM, "(sub-agent %s %s)\n", str(msg, "task_id"), str(msg, "status"));
+	}
+}
+
+static void on_control_response(const json_t *r) {
+	json_t *body = json_object_get(r, "response"), *c;
+	size_t i;
+
+	if (is(r, "subtype", "error")) {
+		ui_newline();
+		ui_printf(RED, "%s\n", str(r, "error"));
+	} else if (*str(body, "text")) print_block(PLAIN, str(body, "text"), 0, "");
+	else if (json_object_get(body, "totalTokens")) {
+		ui_newline();
+		json_array_foreach(json_object_get(body, "categories"), i, c)
+			ui_printf(PLAIN, "%8lld  %s\n",
+					(long long)json_integer_value(json_object_get(c, "tokens")),
+					str(c, "name"));
+		ui_printf(BOLD, "%8lld  of %lld tokens (%.1f%%)\n",
+				(long long)json_integer_value(json_object_get(body, "totalTokens")),
+				(long long)json_integer_value(json_object_get(body, "maxTokens")),
+				json_number_value(json_object_get(body, "percentage")));
+	}
+}
+
+/* questions from noeta */
+
+static json_t *ask_request(const ask_t *a) {
+	return json_object_get(a->msg, "request");
+}
+
+static json_t *ask_questions(const ask_t *a) {
+	if (!is(ask_request(a), "tool_name", "AskUserQuestion")) return NULL;
+	return json_object_get(json_object_get(ask_request(a), "input"), "questions");
+}
+
+static void on_control_request(json_t *msg) {
+	ask_t *a, **ap;
+
+	if (!is(json_object_get(msg, "request"), "subtype", "can_use_tool")) {
+		engine_send(json_pack("{ss,s{ss,ss,ss}}", "type", "control_response",
+				"response", "subtype", "error", "request_id",
+				str(msg, "request_id"), "error", "not supported by cnoeta"));
+		return;
+	}
+	a = ecalloc(1, sizeof(*a));
+	a->msg = json_incref(msg);
+	a->answers = json_object();
+	for (ap = &st.asks; *ap; ap = &(*ap)->next);
+	*ap = a;
+}
+
+// takes ownership of response
+static void ask_answer(json_t *response) {
+	ask_t *a = st.asks;
+
+	engine_send(json_pack("{ss,s{ss,ss,so}}", "type", "control_response",
+			"response", "subtype", "success", "request_id",
+			str(a->msg, "request_id"), "response", response));
+	st.asks = a->next;
+	json_decref(a->msg);
+	json_decref(a->answers);
+	free(a);
+}
+
+static void ask_deny(const char *message, int stop) {
+	ask_answer(json_pack("{ss,ss,sb}", "behavior", "deny", "message", message,
+				"interrupt", stop));
+}
+
+static void ask_print(ask_t *a) {
+	json_t *r = ask_request(a), *q, *o;
+	size_t i;
+
+	ui_newline();
+	if ((q = json_array_get(ask_questions(a), a->question))) {
+		ui_printf(BOLD, "%s\n", str(q, "question"));
+		json_array_foreach(json_object_get(q, "options"), i, o)
+			ui_printf(PLAIN, "  %zu. %s%s%s\n", i + 1, str(o, "label"),
+					*str(o, "description")?" - ":"", str(o, "description"));
+		if (json_is_true(json_object_get(q, "multiSelect")))
+			ui_printf(DIM, "  more than one is possible: 1,3\n");
+	} else {
+		// everything, nobody should approve what he can not see
+		ui_printf(BOLD, "%s\n", *str(r, "title")?str(r, "title"):str(r, "tool_name"));
+		print_input(json_object_get(r, "input"), 0);
+		if (*str(r, "decision_reason")) ui_printf(PLAIN, "%s\n", str(r, "decision_reason"));
+	}
+	a->printed = 1;
+	st.ask_since = now();
+}
+
+/* "1,3" gives the labels of options 1 and 3, returns NULL if line is not
+ * a list of numbers of options */
+static char *pick_options(const json_t *options, const char *line) {
+	buf_t b = { 0 };
+
+	while (1) {
+		char *end;
+		unsigned long i;
+		line += strspn(line, " ");
+		if (!isdigit((unsigned char)*line)) break;
+		i = strtoul(line, &end, 10);
+		if (i < 1 || i > json_array_size(options)) break;
+		buf_printf(&b, "%s%s", b.len?", ":"", str(json_array_get(options, i - 1), "label"));
+		line = end + strspn(end, " ");
+		if (!*line) return b.data;
+		if (*line++ != ',') break;
+	}
+	buf_free(&b);
+
+	return NULL;
+}
+
+static void ask_line(const char *line) {
+	ask_t *a = st.asks;
+	json_t *q = json_array_get(ask_questions(a), a->question), *input;
+
+	if (now() - st.ask_since < ASK_GUARD || !line[strspn(line, " \t\n")]) {
+		st.ask_since = now() - ASK_GUARD;
+		return; // the prompt comes back
+	}
+	if (q) {
+		char *picked = pick_options(json_object_get(q, "options"), line);
+		json_object_set_new(a->answers, str(q, "question"), json_string(picked?picked:line));
+		free(picked);
+		a->printed = 0;
+		if (++a->question < json_array_size(ask_questions(a))) return;
+		input = json_deep_copy(json_object_get(ask_request(a), "input"));
+		json_object_set(input, "answers", a->answers);
+		ask_answer(json_pack("{ss,so}", "behavior", "allow", "updatedInput", input));
+	} else if (!strcasecmp(line, "y") || !strcasecmp(line, "yes")) {
+		ask_answer(json_pack("{ss,sO}", "behavior", "allow", "updatedInput",
+					json_object_get(ask_request(a), "input")));
+	} else if (!strcasecmp(line, "a") || !strcasecmp(line, "always")) {
+		ask_answer(json_pack("{ss,sO,s[{ss}]}", "behavior", "allow", "updatedInput",
+					json_object_get(ask_request(a), "input"),
+					"updatedPermissions", "type", "addRules"));
+	} else if (!strcasecmp(line, "n") || !strcasecmp(line, "no")) ask_deny("", 0);
+	else ask_deny(line, 0);
+}
+
+/* input of the user */
+
+static void help(void) {
+	ui_printf(PLAIN,
+		"/mode MODE     default, acceptEdits, plan, auto or bypassPermissions\n"
+		"/model MODEL   use another model\n"
+		"/context       what fills the context window\n"
+		"/cost          what this session cost\n"
+		"/log           where the log is\n"
+		"/quit          or ctrl-d\n"
+		"Other commands go to noeta, the tab key completes them (and filenames).\n"
+		"ctrl-c interrupts the model. What you type while it is busy waits for the\n"
+		"next prompt, but is thrown away if noeta has to ask something.\n"
+		"A pasted text can have more than one line, alt-enter does not send.\n");
+}
+
+/* the argument of a command, or NULL if line is another command */
+static const char *command(const char *line, const char *name) {
+	size_t len = strlen(name);
+
+	if (strncmp(line, name, len) || (line[len] && line[len] != ' ')) return NULL;
+
+	return line + len + strspn(line + len, " ");
+}
+
+static void user_line(const char *line) {
+	const char *arg;
+	json_t *text;
+
+	if (!line[strspn(line, " \t\n")]) return;
+	if (command(line, "/quit") || command(line, "/exit")) quit();
+	else if (command(line, "/help")) help();
+	else if (command(line, "/log")) ui_printf(PLAIN, "%s, %lu requests\n",
+			proxy_logfile(), proxy_requests());
+	else if (command(line, "/cost"))
+		send_control(json_pack("{ss}", "subtype", "get_session_cost"));
+	else if (command(line, "/context"))
+		send_control(json_pack("{ss}", "subtype", "get_context_usage"));
+	else if ((arg = command(line, "/mode"))) {
+		if (*arg) send_control(json_pack("{ss,ss}", "subtype", "set_permission_mode",
+					"mode", arg));
+		else ui_printf(PLAIN, "%s\n", st.mode);
+	} else if ((arg = command(line, "/model"))) {
+		if (*arg) {
+			send_control(json_pack("{ss,ss}", "subtype", "set_model", "model", arg));
+			set_str(&st.model, arg);
+		} else ui_printf(PLAIN, "%s\n", st.model);
+	} else if (!(text = json_string(line))) ui_printf(RED, "this is not valid UTF-8, not sent\n");
+	else {
+		engine_send(json_pack("{ss,s{ss,so}}", "type", "user",
+					"message", "role", "user", "content", text));
+		set_busy(1);
+	}
+}
+
+static void on_line(char *line) {
+	if (!line) quit();
+	else if (st.asked) {
+		if (st.asks) ask_line(line);
+	} else user_line(line);
+	free(line);
+}
+
+/* events */
+
+static void on_message(const char *line, size_t len) {
+	json_error_t err;
+	json_t *msg = json_loadb(line, len, JSON_ALLOW_NUL, &err);
+
+	if (!msg) {
+		ui_newline();
+		ui_printf(RED, "noeta: %.*s\n", (int)(len > 200?200:len), line);
+		return;
+	}
+	if (is(msg, "type", "stream_event")) on_stream_event(json_object_get(msg, "event"));
+	else if (is(msg, "type", "assistant")) on_assistant(json_object_get(msg, "message"));
+	else if (is(msg, "type", "user")) {
+		json_t *b;
+		size_t i;
+		json_array_foreach(json_object_get(json_object_get(msg, "message"), "content"), i, b)
+			if (is(b, "type", "tool_result")) print_tool_result(b);
+	} else if (is(msg, "type", "result")) on_result(msg);
+	else if (is(msg, "type", "system")) on_system(msg);
+	else if (is(msg, "type", "control_request")) on_control_request(msg);
+	else if (is(msg, "type", "control_response"))
+		on_control_response(json_object_get(msg, "response"));
+	json_decref(msg);
+}
+
+static void read_engine(void) {
+	buf_t *b = &engine.from;
+	char *nl;
+
+	if (buf_read(b, engine.out) <= 0) {
+		close(engine.out);
+		engine.out = -1;
+		return;
+	}
+	// a line can be large (images), do not search it over and over
+	while ((nl = memchr(b->data + b->pos + engine.scanned, '\n',
+					b->len - b->pos - engine.scanned))) {
+		size_t len = nl - (b->data + b->pos);
+		if (len) on_message(b->data + b->pos, len);
+		buf_consume(b, len + 1);
+		engine.scanned = 0;
+		if (!b->data) return;
+	}
+	engine.scanned = b->len - b->pos;
+}
+
+static void read_errors(void) {
+	buf_t *b = &engine.errs;
+	char *nl;
+	ssize_t ret = buf_read(b, engine.err);
+
+	if (ret <= 0) {
+		if (b->pos < b->len) buf_add(b, "\n", 1);
+		close(engine.err);
+		engine.err = -1;
+	}
+	while (b->pos < b->len && (nl = strchr(b->data + b->pos, '\n'))) {
+		size_t len = nl - (b->data + b->pos) + 1;
+		ui_newline();
+		ui_text(DIM, b->data + b->pos, len);
+		buf_consume(b, len);
+		if (!b->data) return;
+	}
+}
+
+static void read_signals(void) {
+	char sigs[32];
+	ssize_t n = read(sigpipe[0], sigs, sizeof(sigs));
+
+	for (ssize_t i = 0; i < n; i++) switch (sigs[i]) {
+		case SIGINT:
+			if (st.asks) {
+				ui_hide();
+				ui_newline();
+				ask_deny("", 1);
+				st.interrupted = 0;
+				interrupt();
+			} else if (st.busy) interrupt();
+			else ui_clear_line();
+			break;
+		case SIGWINCH:
+			ui_resize();
+			break;
+		case SIGCONT:
+			ui_continued();
+			break;
+		default:
+			quit();
+	}
+}
+
+static void show_prompt(void) {
+	int asking = st.asks != NULL;
+
+	if (st.quitting) return;
+	if (asking && !st.asks->printed) {
+		// a 'y' that was typed before the question is no answer to it
+		ui_hide();
+		ui_drain();
+		ask_print(st.asks);
+		st.asked = 1;
+		ui_prompt(ask_questions(st.asks)?ANSWER_PROMPT:ASK_PROMPT, 0, 0);
+	} else if (asking) {
+		if (!ui_prompt_shown())
+			ui_prompt(ask_questions(st.asks)?ANSWER_PROMPT:ASK_PROMPT, 1, 0);
+	} else if (st.session && !st.busy && !ui_prompt_shown()) {
+		int keep = !st.asked;
+		st.asked = 0;
+		ui_prompt(PROMPT, keep, 1);
+	}
+}
+
+static void show_status(void) {
+	char s[80];
+
+	if (st.quitting) snprintf(s, sizeof(s), "stopping noeta ...");
+	else if (!st.session) snprintf(s, sizeof(s), "starting noeta ...");
+	else if (!st.busy || st.asks) return;
+	else snprintf(s, sizeof(s), "%s %.0f s (ctrl-c to interrupt)",
+			st.interrupted?"interrupting":"busy", now() - st.busy_since);
+	ui_status(s);
+}
+
+static void check_proxy(void) {
+	char *trouble = proxy_trouble();
+
+	if (trouble) {
+		ui_newline();
+		ui_printf(RED, "%s\n", trouble);
+		free(trouble);
+	}
+	if (!proxy_log_error() || st.log_warned) return;
+	st.log_warned = 1;
+	ui_newline();
+	ui_printf(RED, "warning: the log is NOT complete: %s\n", proxy_log_error());
+}
+
+static void loop(void) {
+	while (engine.out >= 0 || engine.err >= 0) {
+		struct curl_waitfd w[5] = { 0 };
+		int n = 0, in = -1, out = -1, err = -1, tty = -1;
+
+		show_prompt();
+		if (!ui_prompt_shown()) show_status();
+
+		w[n].fd = sigpipe[0];
+		w[n++].events = CURL_WAIT_POLLIN;
+		if (engine.out >= 0) {
+			w[n].fd = engine.out;
+			w[out = n++].events = CURL_WAIT_POLLIN;
+		}
+		if (engine.err >= 0) {
+			w[n].fd = engine.err;
+			w[err = n++].events = CURL_WAIT_POLLIN;
+		}
+		if (engine.in >= 0 && engine.to.pos < engine.to.len) {
+			w[n].fd = engine.in;
+			w[in = n++].events = CURL_WAIT_POLLOUT;
+		}
+		if (ui_prompt_shown()) {
+			w[n].fd = STDIN_FILENO;
+			w[tty = n++].events = CURL_WAIT_POLLIN;
+		}
+		proxy_poll(w, n, ui_prompt_shown()?60000:1000);
+		check_proxy();
+
+		if (w[0].revents) read_signals();
+		if (tty >= 0 && w[tty].revents && ui_prompt_shown()) ui_input();
+		if (out >= 0 && w[out].revents) read_engine();
+		if (err >= 0 && w[err].revents) read_errors();
+		if (in >= 0 && w[in].revents && buf_write(&engine.to, engine.in)) {
+			close(engine.in);
+			engine.in = -1;
+		}
+
+		if (st.quitting) {
+			double t = now() - st.quit_since;
+			if (engine.in >= 0 && engine.to.pos == engine.to.len) {
+				// end of input, noeta stops when its work is done
+				close(engine.in);
+				engine.in = -1;
+			}
+			if (t > QUIT_TIME && !st.killed) {
+				kill(engine.pid, SIGTERM);
+				st.killed = 1;
+			} else if (t > QUIT_TIME + 3) {
+				kill(engine.pid, SIGKILL);
+				break;
+			}
+		}
+	}
+}
+
+/* finding out where the model is */
+
+static void noeta_home(char *path, size_t len, const char *file) {
+	const char *home = getenv("NOETA_HOME");
+
+	if (home && *home) snprintf(path, len, "%s/%s", home, file);
+	else snprintf(path, len, "%s/.noeta/%s", getenv("HOME"), file);
+}
+
+/* the environment variables in a settings file go above our own */
+static void read_settings(const char *path, int always, char **provider, char **base_url) {
+	json_error_t err;
+	json_t *j, *env;
+	const char *pr, *url;
+
+	if (access(path, F_OK)) return;
+	if (!(j = json_load_file(path, 0, &err)))
+		FATAL("%s:%d: %s, use --base-url and --provider", path, err.line, err.text);
+	env = json_object_get(j, "env");
+	pr = json_string_value(json_object_get(env, "NOETA_PROVIDER"));
+	url = json_string_value(json_object_get(env, "NOETA_BASE_URL"));
+	// only if noeta trusts the project; we do not guess, because the
+	// key of one provider must not go to another
+	if (!always && (pr || url)) FATAL("%s sets the provider or its base URL, "
+			"give --base-url and --provider on the command line", path);
+	set_str(provider, pr);
+	set_str(base_url, url);
+	json_decref(j);
+}
+
+/* the top level of config.toml, no more TOML than we need */
+static void read_config(char **provider, char **base_url) {
+	char path[4096], *line = NULL;
+	size_t size = 0;
+	FILE *fp;
+
+	noeta_home(path, sizeof(path), "config.toml");
+	if (!(fp = fopen(path, "r"))) return;
+	while (getline(&line, &size, fp) > 0) {
+		char *s = line + strspn(line, " \t"), **dst, *end, q;
+		if (*s == '[') break;
+		if (!strncmp(s, "base_url", 8)) {
+			dst = base_url;
+			s += 8;
+		} else if (!strncmp(s, "provider", 8)) {
+			dst = provider;
+			s += 8;
+		} else continue;
+		s += strspn(s, " \t");
+		if (*s != '=') continue;
+		s += 1 + strspn(s + 1, " \t");
+		q = *s++;
+		if ((q != '"' && q != '\'') || !(end = strchr(s, q)) || memchr(s, '\\', end - s))
+			FATAL("%s: cannot read this line, use --base-url and --provider: %s", path, line);
+		*end = '\0';
+		if (!*dst) *dst = estrdup(s);
+	}
+	free(line);
+	fclose(fp);
+}
+
+static char *find_upstream(char **args, char **provider) {
+	char *base_url = NULL, *arg_url = NULL, *arg_provider = NULL, path[4096];
+	const char *project = ".";
+	int settings = 0;
+
+	for (char **a = args; *a; a++) {
+		char **dst = !strncmp(*a, "--base-url", 10)?&arg_url:
+			!strncmp(*a, "--provider", 10)?&arg_provider:NULL;
+		if (!strncmp(*a, "--settings", 10) || !strncmp(*a, "--setting-sources", 17)) settings = 1;
+		if (!strcmp(*a, "--cwd") && a[1]) project = a[1];
+		else if (!strncmp(*a, "--cwd=", 6)) project = *a + 6;
+		if (!dst) continue;
+		if ((*a)[10] == '=') set_str(dst, *a + 11);
+		else if (!(*a)[10] && a[1]) set_str(dst, a[1]);
+	}
+
+	if (!arg_url || !arg_provider) {
+		if (settings) FATAL("--settings and --setting-sources need --base-url and --provider too");
+		set_str(provider, getenv("NOETA_PROVIDER"));
+		set_str(&base_url, getenv("NOETA_BASE_URL"));
+		noeta_home(path, sizeof(path), "settings.json");
+		read_settings(path, 1, provider, &base_url);
+		snprintf(path, sizeof(path), "%s/.noeta/settings.json", project);
+		read_settings(path, 0, provider, &base_url);
+		snprintf(path, sizeof(path), "%s/.noeta/settings.local.json", project);
+		read_settings(path, 0, provider, &base_url);
+		read_settings("/etc/noeta/managed-settings.json", 1, provider, &base_url);
+		if (*provider && !**provider) {
+			free(*provider);
+			*provider = NULL;
+		}
+		if (base_url && !*base_url) {
+			free(base_url);
+			base_url = NULL;
+		}
+		read_config(provider, &base_url);
+	}
+	if (arg_provider) {
+		free(*provider);
+		*provider = arg_provider;
+	}
+	if (arg_url) {
+		free(base_url);
+		base_url = arg_url;
+	}
+	if (!*provider) *provider = estrdup("anthropic");
+	if (strcmp(*provider, "anthropic") && strcmp(*provider, "openai_compat") &&
+			strcmp(*provider, "openai_responses"))
+		FATAL("cannot log provider %s, only anthropic, openai_compat and "
+				"openai_responses; give --provider and --base-url", *provider);
+	if (!base_url) {
+		if (strcmp(*provider, "anthropic")) FATAL("provider %s needs --base-url", *provider);
+		base_url = estrdup("https://api.anthropic.com");
+	}
+
+	return base_url;
+}
+
+static void make_dirs(const char *path) {
+	char *copy = estrdup(path);
+
+	for (char *s = copy + 1; ; s++) if (*s == '/' || !*s) {
+		char c = *s;
+		*s = '\0';
+		if (mkdir(copy, 0700) && errno != EEXIST) FATAL_errno("mkdir %s", copy);
+		if (!(*s = c)) break;
+	}
+	free(copy);
+}
+
+static void usage(void) {
+	printf("usage: %s [-n NOETA] [-L LOGDIR] [options of noeta]\n\n"
+		"  -n NOETA   the noeta program (default: noeta)\n"
+		"  -L LOGDIR  where the logs go (default: ~/.local/state/cnoeta)\n"
+		"  -h         this text\n\n"
+		"Options of noeta that are useful here: -c (continue the last session in\n"
+		"this directory), -r ID (continue session ID), --model, --effort,\n"
+		"--permission-mode, --provider, --base-url, --cwd.\n", exec_name);
+}
+
+int main(int argc, char **argv) {
+	char *noeta = "noeta", *logdir = NULL, *state, *histfile, *provider = NULL, *upstream;
+	const char *xdg = getenv("XDG_STATE_HOME");
+	struct sigaction sa = { .sa_handler = on_signal, .sa_flags = SA_RESTART };
+	static const int sigs[] = { SIGINT, SIGTERM, SIGHUP, SIGWINCH, SIGCONT };
+	int i, n = 0, status = 0;
+	char **args;
+
+	verbose_init(argv[0]);
+	for (i = 1; i < argc; i++) {
+		if (!strcmp(argv[i], "-h") || !strcmp(argv[i], "--help")) {
+			usage();
+			return 0;
+		} else if (!strcmp(argv[i], "-n") && i + 1 < argc) noeta = argv[++i];
+		else if (!strcmp(argv[i], "-L") && i + 1 < argc) logdir = argv[++i];
+		else break;
+	}
+	if (!isatty(STDIN_FILENO) || !isatty(STDOUT_FILENO))
+		FATAL("needs a terminal, in a script use noeta -p");
+	if (!getenv("HOME")) FATAL("HOME is not set");
+
+	state = (xdg && *xdg)?easprintf("%s/cnoeta", xdg):
+		easprintf("%s/.local/state/cnoeta", getenv("HOME"));
+	make_dirs(state);
+	if (logdir) make_dirs(logdir);
+	histfile = easprintf("%s/history", state);
+
+	upstream = find_upstream(argv + i, &provider);
+	proxy_init(upstream, logdir?logdir:state);
+	proxy_log_note("upstream", "url", upstream);
+
+	// our options come last, there the last one wins
+	args = ecalloc(argc - i + 16, sizeof(*args));
+	args[n++] = noeta;
+	while (i < argc) args[n++] = argv[i++];
+	args[n++] = "-p";
+	args[n++] = "--input-format=stream-json";
+	args[n++] = "--output-format=stream-json";
+	args[n++] = "--verbose";
+	args[n++] = "--include-partial-messages";
+	args[n++] = "--permission-prompt-tool=stdio";
+	args[n++] = "--provider";
+	args[n++] = provider;
+	args[n++] = "--base-url";
+	args[n++] = (char*)proxy_url();
+
+	if (pipe2(sigpipe, O_CLOEXEC|O_NONBLOCK)) FATAL_errno("pipe2()");
+	signal(SIGPIPE, SIG_IGN);
+	engine_start(args);
+	umask(0077);
+	ui_init(on_line, histfile);
+	for (size_t j = 0; j < sizeof(sigs)/sizeof(sigs[0]); j++) sigaction(sigs[j], &sa, NULL);
+
+	loop();
+
+	while (waitpid(engine.pid, &status, 0) < 0 && errno == EINTR);
+	if (st.session && !st.killed)
+		ui_printf(DIM, "to continue: %s -r %s\nlog: %s\n", exec_name, st.session, proxy_logfile());
+	ui_free();
+	proxy_free();
+
+	while (st.asks) {
+		ask_t *a = st.asks;
+		st.asks = a->next;
+		json_decref(a->msg);
+		json_decref(a->answers);
+		free(a);
+	}
+	buf_free(&engine.to);
+	buf_free(&engine.from);
+	buf_free(&engine.errs);
+	free(st.session);
+	free(st.mode);
+	free(st.model);
+	free(args);
+	free(provider);
+	free(upstream);
+	free(state);
+	free(histfile);
+
+	// a result with an error gives 1, that is no reason to complain
+	return (WIFEXITED(status) && st.nrequest + proxy_requests() == 0)?WEXITSTATUS(status):0;
+}
