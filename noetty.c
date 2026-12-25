@@ -27,6 +27,7 @@
 #include <jansson.h>
 #include "verbose.h"
 #include "buf.h"
+#include "md.h"
 #include "proxy.h"
 #include "ui.h"
 
@@ -88,7 +89,7 @@ static int sigpipe[2];
 
 /* the commands that do not go to noeta */
 static const char *own[] = { "/help", "/quit", "/exit", "/mode", "/model",
-	"/context", "/cost", "/log" };
+	"/context", "/cost", "/log", "/raw" };
 
 static double now(void) {
 	struct timespec ts;
@@ -321,6 +322,7 @@ static void on_stream_event(const json_t *ev) {
 	if (!strcmp(type, "message_start")) {
 		// work can start without a prompt, if a background task is ready
 		if (!st.busy) set_busy(1);
+		md_end();
 		if (st.streamed) {
 			ui_newline();
 			ui_printf(DIM, "(the reply was cut short, trying again)\n");
@@ -336,19 +338,24 @@ static void on_stream_event(const json_t *ev) {
 			if (st.thinking) ui_newline();
 			st.thinking = 0;
 			st.streamed = 1;
-			ui_text(PLAIN, text, strlen(text));
+			md_text(text, strlen(text));
 		}
-	} else if (!strcmp(type, "content_block_stop")) ui_newline();
+	} else if (!strcmp(type, "content_block_stop")) {
+		md_end();
+		ui_newline();
+	}
 }
 
 static void on_assistant(const json_t *message) {
 	json_t *b, *usage;
 	size_t i;
 
+	md_end();
 	ui_newline();
 	json_array_foreach(json_object_get(message, "content"), i, b) {
 		if (is(b, "type", "text") && !st.streamed) {
-			ui_printf(PLAIN, "%s", str(b, "text"));
+			md_text(str(b, "text"), strlen(str(b, "text")));
+			md_end();
 			ui_newline();
 		} else if (is(b, "type", "tool_use")) {
 			ui_printf(CYAN, "* %s\n", str(b, "name"));
@@ -370,6 +377,7 @@ static void on_result(const json_t *msg) {
 	long turns = json_integer_value(json_object_get(msg, "num_turns"));
 	size_t i;
 
+	md_end();
 	ui_newline();
 	json_array_foreach(json_object_get(msg, "errors"), i, e)
 		ui_printf(RED, "%s\n", json_string_value(e)?json_string_value(e):"error");
@@ -600,6 +608,7 @@ static void help(void) {
 		"/context       what fills the context window\n"
 		"/cost          what this session cost\n"
 		"/log           where the log is\n"
+		"/raw           show the markdown of the model as it is, or not\n"
 		"/quit          or ctrl-d\n"
 		"Other commands go to noeta, the tab key completes them (and filenames).\n"
 		"You can send a prompt while the model is busy, it reads that when it is ready\n"
@@ -626,7 +635,10 @@ static void user_line(const char *line) {
 	else if (command(line, "/help")) help();
 	else if (command(line, "/log")) ui_printf(PLAIN, "%s, %lu requests\n",
 			proxy_logfile(), proxy_requests());
-	else if (command(line, "/cost")) ask_cost('u');
+	else if (command(line, "/raw")) {
+		md_raw = !md_raw;
+		ui_printf(PLAIN, "markdown is shown %s\n", md_raw?"as it is":"with colors");
+	} else if (command(line, "/cost")) ask_cost('u');
 	else if (command(line, "/context")) ask_context('u');
 	else if ((arg = command(line, "/mode"))) {
 		if (*arg) send_control('u', json_pack("{ss,ss}", "subtype",

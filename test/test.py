@@ -116,6 +116,11 @@ try:
     s.send("/context\r"); check("/context", s.wait(" tokens"))
     s.send("/nonsense\r"); s.idle(2)
     s.wait("ready |")
+    s.send("MARKDOWN\r")
+    check("markdown", s.wait("nested two") and s.wait("not closed") and s.wait("ready |") and
+        b"\x1b[36mint *p = **q;" in s.out and b"\x1b[32m+new" in s.out)
+    s.send("/raw\r"); s.send("MARKDOWN\r")
+    check("/raw", s.wait("nested **two**") and s.wait("ready |")); s.send("/raw\r")
     before = s.rss()
     for i in range(6): s.send(f"BIG {i}\r"); s.wait("line 2999", 60); s.wait("ready |")
     s.idle()

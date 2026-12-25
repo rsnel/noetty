@@ -63,7 +63,7 @@ static struct {
 	size_t nwords;
 } ui;
 
-static const char *codes[] = { "", "\033[2m", "\033[1m", "\033[31m", "\033[32m", "\033[36m" };
+static const char *codes[] = { "2", "1", "3", "4", "9", "31", "32", "33", "36" };
 
 static int cont(const unsigned char *s, const unsigned char *end, int n) {
 	if (end - s <= n) return 0;
@@ -583,6 +583,23 @@ void ui_newline(void) {
 	ui.in_line = 0;
 }
 
+int ui_text_width(const char *s, size_t len) {
+	const char *end = s + len;
+	char out[16];
+	int w, sum = 0;
+
+	while (s < end) {
+		s += printable(s, end, out, &w);
+		sum += w;
+	}
+
+	return sum;
+}
+
+int ui_width(void) {
+	return ui.width;
+}
+
 void ui_text(style_t style, const char *s, size_t len) {
 	const char *end = s + len, *last = end - 1;
 	char out[16];
@@ -590,7 +607,8 @@ void ui_text(style_t style, const char *s, size_t len) {
 
 	if (!len) return;
 	begin_output();
-	if (ui.color && style) fputs(codes[style], stdout);
+	for (size_t i = 0; i < sizeof(codes)/sizeof(codes[0]) && ui.color; i++)
+		if (style & (1u<<i)) printf("\033[%sm", codes[i]);
 	while (s < end) {
 		if (*s == '\n') {
 			printf("\n");

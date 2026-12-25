@@ -43,10 +43,18 @@ conversation, so long sessions give large files, and nothing deletes them.
 
 - Only the provider set at the top level is logged. If you switch to a model of
   a `[providers.x]` table in config.toml, noetty warns that it is not logged.
-- No markdown, images, mouse, rewind, or list of sessions (`-c` and `-r ID` do work).
+- No syntax colours in code, no images, mouse, rewind, or list of sessions (`-c` and `-r ID` do work).
 - "Always" at a permission question gives the rule that noeta proposes; noetty
   does not know which rule that is.
 - `screen` and the Linux console may not keep the output in their scrollback.
+
+## Markdown
+
+Headings, emphasis, lists, quotes, links, code, diffs and tables are shown with
+colours. What is printed stays as it is, so noetty keeps back what is not clear
+yet (code comes per line, a table when it is complete). Code has no border or
+extra indent, so it can be copied. `/raw` shows the markdown itself, `NO_COLOR=1`
+turns the colours off.
 
 ## Prompts while the model works
 

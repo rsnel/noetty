@@ -5,7 +5,7 @@ LDLIBS = -lcurl -ljansson -lreadline
 PREFIX ?= /usr/local
 BINDIR ?= $(PREFIX)/bin
 
-objs := noetty.o ui.o proxy.o buf.o verbose.o steer_py.o
+objs := noetty.o ui.o md.o proxy.o buf.o verbose.o steer_py.o
 
 .PHONY: all clean install check
 
@@ -21,13 +21,18 @@ steer_py.c: steer.py Makefile
 		sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/^/"/' -e 's/$$/\\n"/' $<; \
 		echo ';'; echo 'const size_t steer_py_len = sizeof(steer_py) - 1;' ) > $@
 
+md_test: test/md_test.o md.o buf.o verbose.o
+	$(CC) $(LDFLAGS) -o $@ $^
+
 install: noetty
 	install -D noetty $(DESTDIR)$(BINDIR)/noetty
 
 clean:
-	rm -f noetty steer_py.c $(objs)
+	rm -f noetty md_test steer_py.c $(objs) test/*.o
 
 # needs python3 and noeta, but no model
 NOETA ?= noeta
-check: noetty
+check: noetty md_test
+	./md_test test/md.txt 1 | cmp - test/md.expected
+	./md_test test/md.txt 100000 | cmp - test/md.expected
 	python3 test/test.py $(CURDIR)/noetty $(NOETA)

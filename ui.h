@@ -22,7 +22,10 @@
 
 #include <stddef.h>
 
-typedef enum style_e { PLAIN, DIM, BOLD, RED, GREEN, CYAN } style_t;
+/* can be combined */
+enum { PLAIN = 0, DIM = 1, BOLD = 2, ITALIC = 4, UNDERLINE = 8, STRIKE = 16,
+	RED = 32, GREEN = 64, YELLOW = 128, CYAN = 256 };
+typedef unsigned int style_t;
 
 /* The output scrolls in the normal screen of the terminal, only the last few
  * lines are kept out of that (with a scroll region), for the status line and
@@ -41,6 +44,12 @@ void ui_free(void);
 void ui_text(style_t, const char*, size_t);
 
 void ui_printf(style_t, const char*, ...) __attribute__((format(printf, 2, 3)));
+
+/* the number of columns that ui_text() uses for one line of text */
+int ui_text_width(const char*, size_t);
+
+/* the width of the screen */
+int ui_width(void);
 
 /* start at the beginning of a line */
 void ui_newline(void);

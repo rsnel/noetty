@@ -1,0 +1,46 @@
+{bold:ul:cyan:Title with code}
+Some {bold:bold}, {it:italic}, {bold:it:both}, {del:gone} and {cyan:int *p = **q;} text.
+Not special: 2 * 3 * 4, a*b*c, int *p, snake_case_name, __init__, x_1 + y_1, 5 < 6, !, ~10.
+Formula \(a_1 \cdot b\) and \[x^2\], escaped *stars*.
+{bold:bold with }{bold:cyan:code}{bold: and }{bold:it:italic}{bold: inside}, an open **end
+{bold:cyan:Second}
+{cyan:• }one
+  {cyan:• }nested {bold:two}
+{cyan:☐ }todo
+{cyan:☑ }done
+-not a list
+{cyan:10.} ten
+2025 was a year. 3.14 too.
+{dim:│ }{it:a quote}
+{dim:│ }{cyan:• }{it:with a list}
+{dim:│ │ }{it:and deeper}
+
+See {ul:the docs}{dim: (https://example.com/a_b_c)}, {ul:https://x.nl}, {ul:https://y.nl/_z_}, {ul:img}{dim: (a.png)}, arr{ul:0}{dim: (x)} and [plain].
+{dim:────────────────────────────────────────}
+{cyan:int main(void) {}
+{cyan:	return a ** b; // **not bold**}
+{cyan:}}
+{cyan:@@ -1 +1 @@}
+{red:-old}
+{green:+new}
+ same
+{cyan:• }item with code:
+{cyan:echo "hi"}
+{cyan:  indented}
+{bold:Name}       {dim: │ }{bold:Amount}{dim: │ }{bold:Note}
+{dim:────────────┼────────┼─────}
+{cyan:a|b}        {dim: │ }     1{dim: │ }{bold:bold}
+longer name{dim: │ } 12345{dim: │ }é
+short      {dim: │ }      {dim: │ }
+after the table
+| no | table |
+| at | all |
+
+{bold:A very long header number one}{dim:: }1
+{bold:A very long header number two}{dim:: }2
+{bold:A very long header number three}{dim:: }3
+
+{bold:A very long header number one}{dim:: }4
+{bold:A very long header number two}{dim:: }5
+{bold:A very long header number three}{dim:: }6
+{cyan:not closed}
