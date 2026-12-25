@@ -2,6 +2,7 @@
 import json,sys,time
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 n=0
+dropped=[]
 class H(BaseHTTPRequestHandler):
     protocol_version="HTTP/1.1"
     def log_message(s,*a): pass
@@ -29,11 +30,14 @@ class H(BaseHTTPRequestHandler):
             ev({"type":"content_block_stop","index":0})
         stop="end_turn"
         try:
-            if tr: text(["The tool said: ","done é€😀\n"])
+            if "STEERED" in txt: text(["I read your message in between."])
+            elif "STEPS" in json.dumps(msgs) and "STEERED" not in json.dumps(msgs) and n<400:
+                tool("Bash",{"command":"sleep 1; echo step","description":"wait"}); stop="tool_use"
+            elif tr: text(["The tool said: ","done é€😀\n"])
             elif "DOTOOL" in txt: tool("Bash",{"command":"touch made_by_tool && echo \x1b[31mred","description":"make a file"}); stop="tool_use"
             elif "DOASK" in txt: tool("AskUserQuestion",{"questions":[{"question":"Which colour?","header":"Colour","multiSelect":False,"options":[{"label":"Red","description":"warm"},{"label":"Blue","description":"cool"}]}]}); stop="tool_use"
             elif "SLOW" in txt: text(["tick%d "%i for i in range(200)],0.1)
-            elif "DROP" in txt and n%2: text(["partial"]); s.close_connection=True; s.connection.close(); return
+            elif "DROP" in txt and not dropped: dropped.append(1); text(["partial"]); s.close_connection=True; s.connection.close(); return
             elif "BIG" in txt: text(["line %d of a long answer\n"%i for i in range(3000)])
             else: text(["Hello ","from \x1b]52;c;ZXZpbA==\x07","the mock."])
             ev({"type":"message_delta","delta":{"stop_reason":stop,"stop_sequence":None},"usage":{"output_tokens":5}}); ev({"type":"message_stop"}); s.wfile.write(b"0\r\n\r\n")

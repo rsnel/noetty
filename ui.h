@@ -1,4 +1,4 @@
-/* ui.h - scrolling terminal output with a readline prompt below it
+/* ui.h - scrolling output above a fixed status line and prompt
  *
  * Copyright (C) 2026  Rik Snel <rik@snel.it>
  *
@@ -24,9 +24,13 @@
 
 typedef enum style_e { PLAIN, DIM, BOLD, RED, GREEN, CYAN } style_t;
 
-/* The output simply scrolls, in the normal screen of the terminal, and the
- * mouse is left alone. So selecting text, pasting with the middle button
- * and the scrollback work as in the shell. */
+/* The output scrolls in the normal screen of the terminal, only the last few
+ * lines are kept out of that (with a scroll region), for the status line and
+ * the prompt. The mouse is left alone. So selecting text, pasting with the
+ * middle button and the scrollback work as in the shell. ncurses would take
+ * the whole screen, without scrollback.
+ *
+ * Everything is only visible after ui_flush() */
 
 /* on_line gets each line (to be freed by on_line) or NULL on EOF */
 void ui_init(void (*on_line)(char*), const char *histfile);
@@ -41,29 +45,32 @@ void ui_printf(style_t, const char*, ...) __attribute__((format(printf, 2, 3)));
 /* start at the beginning of a line */
 void ui_newline(void);
 
-/* a line at the bottom that disappears at the next output, NULL removes it */
 void ui_status(const char*);
 
-/* show the prompt, keeps what was typed before if keep is set */
-void ui_prompt(const char *prompt, int keep, int history);
+/* lines above the status line, for example prompts that wait */
+void ui_set_waiting(char **lines, size_t n);
 
-/* hide the prompt and remember what was typed */
-void ui_hide(void);
+/* history: remember what is typed */
+void ui_set_prompt(const char *prompt, int history);
 
-int ui_prompt_shown(void);
+void ui_flush(void);
 
-/* stdin is readable, and the prompt is shown */
+/* stdin is readable */
 void ui_input(void);
 
-/* throw away what was typed, but not read yet */
-void ui_drain(void);
+/* handle the keys that came during ui_resize() */
+void ui_input_queued(void);
 
-/* throw away the current line (ctrl-c) */
+/* the number of bytes that is typed on the current line */
+int ui_typed(void);
+
+/* throw away the current line */
 void ui_clear_line(void);
 
 void ui_resize(void);
 
-void ui_continued(void);
+/* ctrl-z, returns when we may continue */
+void ui_suspend(void);
 
 /* words for completion after a '/', to be freed by ui */
 void ui_set_commands(char **words, size_t n);

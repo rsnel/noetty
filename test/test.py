@@ -19,7 +19,7 @@ failed = 0
 
 class Session:
     def __init__(self, *args, **extra):
-        self.out = b""
+        self.out = self.txt = self.rest = b""   # txt: without escape sequences
         self.pid, self.fd = pty.fork()
         if not self.pid:
             os.chdir(tmp + "/work")
@@ -28,16 +28,21 @@ class Session:
         self.mark = 0
     def read(self, t):
         if select.select([self.fd], [], [], t)[0]:
-            try: self.out += os.read(self.fd, 65536)
+            try: new = os.read(self.fd, 65536)
             except OSError: return False
+            self.out += new
+            new = re.sub(rb"\x1b(\[[?0-9;]*[a-zA-Z]|[78D])", b"", self.rest + new)
+            i = new.rfind(b"\x1b")
+            self.rest = new[i:] if i >= 0 else b""
+            self.txt += new[:i] if i >= 0 else new
         return True
     def wait(self, what, t=20):
         end = time.time() + t*slow
         while time.time() < end:
-            i = self.out.find(what.encode(), self.mark)
+            i = self.txt.find(what.encode(), self.mark)
             if i >= 0: self.mark = i + len(what.encode()); return True
             if not self.read(0.2): break
-        print("   not seen:", what, "\n", self.out[-1500:].decode(errors="replace")); return False
+        print("   not seen:", what, "\n", self.txt[-1500:].decode(errors="replace")); return False
     def idle(self, t=0.5):
         end = time.time() + t*slow
         while time.time() < end: self.read(0.1)
@@ -60,47 +65,63 @@ def log(): return [json.loads(l) for l in open(max(glob.glob(tmp + "/home/.local
 
 try:
     s = Session("--permission-mode", "default")
-    check("starts", s.wait("/help for help") and s.wait("> "))
+    check("starts", s.wait("/help for help") and s.wait("ready |"))
     s.send("visible"); check("typing is echoed", s.wait("visible"))
     s.send("\x15"); s.idle()
     s.send("hello\r")
-    check("reply", s.wait("Hello from") and s.wait("the mock.") and s.wait("1 call") and s.wait("> "))
+    check("reply", s.wait("Hello from") and s.wait("the mock.") and s.wait("1 call") and s.wait("ready |"))
     check("escape sequences are defused", b"\x1b]52" not in s.out and b"^[]52;c;" in s.out)
     s.send("\x1b[200~first line\nsecond line\x1b[201~"); s.idle(); s.send("\r")
-    check("paste of two lines is one prompt", s.wait("the mock.") and s.wait("> "))
+    check("paste of two lines is one prompt", s.wait("the mock.") and s.wait("ready |"))
     check("  and reaches the model", any("first line\\nsecond line" in json.dumps(r["body"]) for r in log() if r["type"] == "request"))
 
     s.send("DOTOOL\r")
     check("asks permission", s.wait("allow?"))
     check("shows control characters in the command", b"echo ^[[31mred" in s.out)
     s.idle(); s.send("n\r")
-    check("denied", s.wait("The tool said") and s.wait("> ") and not os.path.exists(tmp + "/work/made_by_tool"))
-    s.send("DOTOOL\ry\r")          # the y comes before the question
-    check("asks again", s.wait("allow?")); s.idle(1.5)
-    check("an early y does not approve", not os.path.exists(tmp + "/work/made_by_tool"))
+    check("denied", s.wait("The tool said") and s.wait("ready |") and not os.path.exists(tmp + "/work/made_by_tool"))
+    s.send("DOTOOL\rwh")             # still typing when the question comes
+    check("a question does not take the prompt while you type", s.wait("first send or clear"))
+    s.idle(1.5); s.send("y\r"); s.idle(1)
+    check("  so it is not an answer", not os.path.exists(tmp + "/work/made_by_tool"))
+    check("asks again", s.wait("allow?")); s.idle()
     s.send("y\r")
-    check("allowed", s.wait("The tool said") and s.wait("> ") and os.path.exists(tmp + "/work/made_by_tool"))
+    check("allowed", s.wait("ready |") and os.path.exists(tmp + "/work/made_by_tool"))
     s.send("DOASK\r")
     check("question", s.wait("2. Blue") and s.wait("answer")); s.idle(); s.send("2\r")
-    check("  answered", s.wait("The tool said") and s.wait("> "))
+    check("  answered", s.wait("The tool said") and s.wait("ready |"))
     check("  the model gets the label", any('Which colour?\\"=\\"Blue' in json.dumps(r["body"]) for r in log() if r["type"] == "request"))
 
+    s.send("STEPS\r"); s.wait("| step"); s.send("STEERED\r")
+    check("a prompt can be sent while the model works", s.wait("waiting: STEERED"))
+    check("  and is read before the work is done", s.wait("> STEERED") and s.wait("I read your message"))
+    last = [r for r in log() if r["type"] == "request"][-1]
+    check("  in the same turn", any("STEPS" in json.dumps(m) for m in last["body"]["messages"]) and s.wait("ready |"))
+    check("status line", re.search(rb"ready \| claude-sonnet-5-5 \| context [0-9.]+k?/[0-9.]+[kM] \d+% \| \$0\.\d+ \| default", s.txt))
+
     s.send("SLOW\r"); s.wait("tick5"); s.send("\x03")
-    check("ctrl-c interrupts", s.wait("interrupted") and s.wait("> ")); s.idle()
+    check("ctrl-c interrupts", s.wait("interrupted") and s.wait("ready |")); s.idle()
     check("  the partial reply is logged", any(r.get("error") == "aborted" and "tick5" in r["body"] for r in log()))
+    s.send("res"); s.idle(); mark = len(s.out)
+    fcntl.ioctl(s.fd, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 70, 0, 0)); s.idle(0.6)
+    asked = b"\x1b[6n" in s.out[mark:]
+    s.send("i\x1b[28;6Rze"); s.idle()
+    check("resize, with a late answer of the terminal", asked and s.wait("> resize") and b";" not in s.txt[-9:])
+    s.send("\x15")
     s.send("half a line"); s.idle(); s.send("\x03"); s.idle(); s.send("hello again\r")
-    check("ctrl-c at the prompt clears it", s.wait("the mock.") and s.wait("> ") and "half a line" not in json.dumps(log()))
+    check("ctrl-c at the prompt clears it", s.wait("the mock.") and s.wait("ready |") and "half a line" not in json.dumps(log()))
     s.send("DROP\r")
-    check("cut connection is retried", s.wait("trying again", 40) and s.wait("> ", 60)) ; s.idle(1)
-    s.send("/mode plan\r"); check("/mode", s.wait("permission mode plan"))
-    s.send("/context\r"); check("/context", s.wait("tokens ("))
+    check("cut connection is retried", s.wait("Transferred a partial file") and s.wait("the mock.", 40) and s.wait("ready |", 60)) ; s.idle(1)
+    s.send("/mode plan\r"); check("/mode", s.wait("| plan "))
+    s.send("/context\r"); check("/context", s.wait(" tokens"))
     s.send("/nonsense\r"); s.idle(2)
-    s.wait("> ")
+    s.wait("ready |")
     before = s.rss()
-    for i in range(6): s.send(f"BIG {i}\r"); s.wait("line 2999", 60); s.wait("in total")
+    for i in range(6): s.send(f"BIG {i}\r"); s.wait("line 2999", 60); s.wait("ready |")
     s.idle()
     print("     memory: %d kB, after 6 long answers %d kB" % (before, s.rss()))
     check("no mouse mode, no alternate screen", not re.search(rb"\x1b\[\?(9|100\d|1015|1016|47|1047|1049)h", s.out))
+    check("no complaints of noeta about the plugin", b"plugin" not in s.txt)
     status = s.close()
     check("ends", status == 0)
     sid = re.search(rb"-r (\w+)", s.out)[1].decode()
@@ -116,10 +137,10 @@ try:
     f = max(glob.glob(tmp + "/home/.local/state/noetty/*.jsonl"), key=os.path.getmtime)
     check("the log is private", os.stat(f).st_mode & 0o777 == 0o600)
 
-    s = Session("-r", sid); s.wait("> "); s.send("hello\r")
+    s = Session("-r", sid); s.wait("ready |"); s.send("hello\r")
     check("continue a session", s.wait("the mock.") and any("first line" in json.dumps(r["body"]) for r in log() if r["type"] == "request"))
-    s.wait("> "); s.close()
-    s = Session(NOETA_BASE_URL="http://127.0.0.1:1"); s.wait("> "); s.send("hello\r"); 
+    s.wait("ready |"); s.close()
+    s = Session(NOETA_BASE_URL="http://127.0.0.1:1"); s.wait("ready |"); s.send("hello\r"); 
     check("unreachable model is reported", s.wait("onnect", 30)); s.idle(1); s.send("\x03"); s.idle(1)
     s.close()
     check("  and logged", any(r.get("error") and r["type"] == "response" for r in log()))

@@ -1,9 +1,10 @@
 # noetty
 
 A small terminal front end for [noeta](https://github.com/sota-yang/noeta) in
-C, instead of noeta-tui. It scrolls in the normal screen and leaves the mouse
-alone, so selecting, middle click paste and the scrollback work as in the
-shell. Everything that goes to and comes from the model is logged.
+C, instead of noeta-tui. The output scrolls in the normal screen, only a status
+line and the prompt stay at the bottom. The mouse is left alone, so selecting,
+middle click paste and the scrollback work as in the shell. Everything that
+goes to and comes from the model is logged.
 
     apt install build-essential libcurl4-openssl-dev libjansson-dev libreadline-dev
     uv tool install noeta       # without [tui]
@@ -45,9 +46,19 @@ conversation, so long sessions give large files, and nothing deletes them.
 - No markdown, images, mouse, rewind, or list of sessions (`-c` and `-r ID` do work).
 - "Always" at a permission question gives the rule that noeta proposes; noetty
   does not know which rule that is.
-- While the model is busy you can type, but you don't see it until the next
-  prompt. It is thrown away if noeta asks permission, so that it can't approve
-  anything by accident.
+- `screen` and the Linux console may not keep the output in their scrollback.
+
+## Prompts while the model works
+
+You can type and send while the model is busy. The prompt is shown as "waiting"
+until the model reads it, at the next step of its work. noeta can do that, but
+not through `noeta -p`. Therefore noetty gives it a small plugin (`steer.py`,
+compiled in, written to the state directory) that changes one internal function
+of noeta. If that does not fit a future noeta, prompts wait until the work is
+done. The plugin is not recorded in the session, noeta-tui can still open it.
+
+A question of noeta only takes the prompt when it is empty and you did not type
+for a second, so you can't approve anything by accident.
 
 `make check NOETA=/path/to/noeta` runs the tests, with a fake model.
 
