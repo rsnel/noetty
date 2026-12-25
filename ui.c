@@ -2,7 +2,7 @@
  *
  * Copyright (C) 2026  Rik Snel <rik@snel.it>
  *
- * This file is part of cnoeta.
+ * This file is part of noetty.
  *
  * This program is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -94,7 +94,7 @@ void ui_init(void (*on_line)(char*), const char *histfile) {
 	atexit(restore_tty);
 	printf("\033[?2004h");
 
-	rl_readline_name = "cnoeta";
+	rl_readline_name = "noetty";
 	rl_catch_signals = 0;
 	rl_catch_sigwinch = 0;
 	rl_attempted_completion_function = complete;

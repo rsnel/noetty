@@ -1,8 +1,8 @@
-/* cnoeta.c - a small terminal front end for noeta
+/* noetty.c - a small terminal front end for noeta
  *
  * Copyright (C) 2026  Rik Snel <rik@snel.it>
  *
- * This file is part of cnoeta.
+ * This file is part of noetty.
  *
  * This program is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -118,7 +118,7 @@ static void engine_send(json_t *j) {
 static void send_control(json_t *request) {
 	char id[32];
 
-	snprintf(id, sizeof(id), "cnoeta-%lu", ++st.nrequest);
+	snprintf(id, sizeof(id), "noetty-%lu", ++st.nrequest);
 	engine_send(json_pack("{ss,ss,so}", "type", "control_request",
 				"request_id", id, "request", request));
 }
@@ -294,7 +294,7 @@ static void on_result(const json_t *msg) {
 				json_number_value(json_object_get(msg, "total_cost_usd")));
 		// a provider from config.toml has its own URL
 		if (proxy_requests() == st.requests)
-			ui_printf(RED, "warning: this did not pass through cnoeta, "
+			ui_printf(RED, "warning: this did not pass through noetty, "
 					"so it is NOT in the log\n");
 	}
 	st.streamed = 0;
@@ -316,7 +316,7 @@ static void on_init(const json_t *msg) {
 	set_str(&st.mode, str(msg, "permissionMode"));
 	set_str(&st.model, str(msg, "model"));
 	proxy_log_note("session", "session_id", st.session);
-	ui_printf(BOLD, "cnoeta");
+	ui_printf(BOLD, "noetty");
 	ui_printf(PLAIN, " (noeta %s) in %s\n", str(msg, "claude_code_version"), str(msg, "cwd"));
 	ui_printf(PLAIN, "model %s, permission mode %s%s\n", st.model, st.mode,
 			strcmp(st.mode, "bypassPermissions")?"":" (asks for almost nothing, see /mode)");
@@ -387,7 +387,7 @@ static void on_control_request(json_t *msg) {
 	if (!is(json_object_get(msg, "request"), "subtype", "can_use_tool")) {
 		engine_send(json_pack("{ss,s{ss,ss,ss}}", "type", "control_response",
 				"response", "subtype", "error", "request_id",
-				str(msg, "request_id"), "error", "not supported by cnoeta"));
+				str(msg, "request_id"), "error", "not supported by noetty"));
 		return;
 	}
 	a = ecalloc(1, sizeof(*a));
@@ -878,7 +878,7 @@ static void make_dirs(const char *path) {
 static void usage(void) {
 	printf("usage: %s [-n NOETA] [-L LOGDIR] [options of noeta]\n\n"
 		"  -n NOETA   the noeta program (default: noeta)\n"
-		"  -L LOGDIR  where the logs go (default: ~/.local/state/cnoeta)\n"
+		"  -L LOGDIR  where the logs go (default: ~/.local/state/noetty)\n"
 		"  -h         this text\n\n"
 		"Options of noeta that are useful here: -c (continue the last session in\n"
 		"this directory), -r ID (continue session ID), --model, --effort,\n"
@@ -906,8 +906,8 @@ int main(int argc, char **argv) {
 		FATAL("needs a terminal, in a script use noeta -p");
 	if (!getenv("HOME")) FATAL("HOME is not set");
 
-	state = (xdg && *xdg)?easprintf("%s/cnoeta", xdg):
-		easprintf("%s/.local/state/cnoeta", getenv("HOME"));
+	state = (xdg && *xdg)?easprintf("%s/noetty", xdg):
+		easprintf("%s/.local/state/noetty", getenv("HOME"));
 	make_dirs(state);
 	if (logdir) make_dirs(logdir);
 	histfile = easprintf("%s/history", state);

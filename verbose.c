@@ -2,7 +2,7 @@
  *
  * Copyright (C) 2020  Rik Snel <rik@snel.it>
  *
- * This file is part of cnoeta.
+ * This file is part of noetty.
  *
  * This program is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by

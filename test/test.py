@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Runs cnoeta with the real noeta in a pseudo terminal, against mock.py.
-usage: test.py CNOETA NOETA   (CNOETA may be 'valgrind ... ./cnoeta')"""
+"""Runs noetty with the real noeta in a pseudo terminal, against mock.py.
+usage: test.py NOETTY NOETA   (NOETTY may be 'valgrind ... ./noetty')"""
 import glob, json, os, pty, re, select, shlex, signal, struct, subprocess, sys, tempfile, termios, time, fcntl, socket
 
 here = os.path.dirname(os.path.abspath(__file__))
-cnoeta, noeta = shlex.split(sys.argv[1]), sys.argv[2]
-slow = 5 if len(cnoeta) > 1 else 1
-tmp = tempfile.mkdtemp(prefix="cnoeta-test-")
+noetty, noeta = shlex.split(sys.argv[1]), sys.argv[2]
+slow = 5 if len(noetty) > 1 else 1
+tmp = tempfile.mkdtemp(prefix="noetty-test-")
 os.makedirs(tmp + "/home"); os.makedirs(tmp + "/work")
 with socket.socket() as s:
     s.bind(("127.0.0.1", 0)); port = s.getsockname()[1]
@@ -23,7 +23,7 @@ class Session:
         self.pid, self.fd = pty.fork()
         if not self.pid:
             os.chdir(tmp + "/work")
-            os.execvpe(cnoeta[0], [*cnoeta, "-n", noeta, *args], {**env, **extra})
+            os.execvpe(noetty[0], [*noetty, "-n", noeta, *args], {**env, **extra})
         fcntl.ioctl(self.fd, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 100, 0, 0))
         self.mark = 0
     def read(self, t):
@@ -56,7 +56,7 @@ def check(name, ok):
     failed += not ok
     print("ok  " if ok else "FAIL", name, flush=True)
 
-def log(): return [json.loads(l) for l in open(max(glob.glob(tmp + "/home/.local/state/cnoeta/*.jsonl"), key=os.path.getmtime))]
+def log(): return [json.loads(l) for l in open(max(glob.glob(tmp + "/home/.local/state/noetty/*.jsonl"), key=os.path.getmtime))]
 
 try:
     s = Session("--permission-mode", "default")
@@ -107,11 +107,11 @@ try:
     seen = [json.loads(l) for l in open(tmp + "/mock.log")]
     check("every request the model saw is logged", len([r for r in req if r["method"] == "POST"]) == len(seen))
     check("every request has a response", sorted(r["n"] for r in req) == sorted(r["n"] for r in resp))
-    raw = open(max(glob.glob(tmp + "/home/.local/state/cnoeta/*.jsonl"), key=os.path.getmtime)).read()
+    raw = open(max(glob.glob(tmp + "/home/.local/state/noetty/*.jsonl"), key=os.path.getmtime)).read()
     bodies = [len(l[l.index(',"body":') + 8:-1].encode()) for l in raw.splitlines() if '"type":"request"' in l and '"method":"POST"' in l]
     check("the bodies are logged byte for byte (length)", bodies == [x["len"] for x in seen])
     check("the key reaches the model, but not the log", all(x["key"] == KEY for x in seen) and KEY not in raw)
-    f = max(glob.glob(tmp + "/home/.local/state/cnoeta/*.jsonl"), key=os.path.getmtime)
+    f = max(glob.glob(tmp + "/home/.local/state/noetty/*.jsonl"), key=os.path.getmtime)
     check("the log is private", os.stat(f).st_mode & 0o777 == 0o600)
 
     s = Session("-r", sid); s.wait("> "); s.send("hello\r")

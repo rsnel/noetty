@@ -2,7 +2,7 @@
  *
  * Copyright (C) 2026  Rik Snel <rik@snel.it>
  *
- * This file is part of cnoeta.
+ * This file is part of noetty.
  *
  * This program is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -17,8 +17,8 @@
  * You should have received a copy of the GNU General Public License
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
-#ifndef CNOETA_UI_H
-#define CNOETA_UI_H 1
+#ifndef NOETTY_UI_H
+#define NOETTY_UI_H 1
 
 #include <stddef.h>
 
@@ -68,4 +68,4 @@ void ui_continued(void);
 /* words for completion after a '/', to be freed by ui */
 void ui_set_commands(char **words, size_t n);
 
-#endif /* CNOETA_UI_H */
+#endif /* NOETTY_UI_H */

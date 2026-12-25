@@ -2,7 +2,7 @@
  *
  * Copyright (C) 2026  Rik Snel <rik@snel.it>
  *
- * This file is part of cnoeta.
+ * This file is part of noetty.
  *
  * This program is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -17,8 +17,8 @@
  * You should have received a copy of the GNU General Public License
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
-#ifndef CNOETA_PROXY_H
-#define CNOETA_PROXY_H 1
+#ifndef NOETTY_PROXY_H
+#define NOETTY_PROXY_H 1
 
 #include <curl/curl.h>
 
@@ -50,4 +50,4 @@ void proxy_poll(struct curl_waitfd *fds, unsigned int n, int timeout);
 
 void proxy_free(void);
 
-#endif /* CNOETA_PROXY_H */
+#endif /* NOETTY_PROXY_H */

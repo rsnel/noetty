@@ -2,7 +2,7 @@
  *
  * Copyright (C) 2020  Rik Snel <rik@snel.it>
  *
- * This file is part of cnoeta.
+ * This file is part of noetty.
  *
  * This program is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -17,8 +17,8 @@
  * You should have received a copy of the GNU General Public License
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
-#ifndef CNOETA_VERBOSE_H
-#define CNOETA_VERBOSE_H 1
+#ifndef NOETTY_VERBOSE_H
+#define NOETTY_VERBOSE_H 1
 
 #include <stdlib.h>
 #include <stdio.h>
@@ -53,4 +53,4 @@ extern int quiet;
 
 void verbose_init(char*);
 
-#endif /* CNOETA_VERBOSE_H */
+#endif /* NOETTY_VERBOSE_H */

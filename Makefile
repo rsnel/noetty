@@ -5,23 +5,23 @@ LDLIBS = -lcurl -ljansson -lreadline
 PREFIX ?= /usr/local
 BINDIR ?= $(PREFIX)/bin
 
-objs := cnoeta.o ui.o proxy.o buf.o verbose.o
+objs := noetty.o ui.o proxy.o buf.o verbose.o
 
 .PHONY: all clean install check
 
-all: cnoeta
+all: noetty
 
-cnoeta: $(objs)
+noetty: $(objs)
 
 $(objs): $(wildcard *.h) Makefile
 
-install: cnoeta
-	install -D cnoeta $(DESTDIR)$(BINDIR)/cnoeta
+install: noetty
+	install -D noetty $(DESTDIR)$(BINDIR)/noetty
 
 clean:
-	rm -f cnoeta $(objs)
+	rm -f noetty $(objs)
 
 # needs python3 and noeta, but no model
 NOETA ?= noeta
-check: cnoeta
-	python3 test/test.py $(CURDIR)/cnoeta $(NOETA)
+check: noetty
+	python3 test/test.py $(CURDIR)/noetty $(NOETA)

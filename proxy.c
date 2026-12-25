@@ -2,7 +2,7 @@
  *
  * Copyright (C) 2026  Rik Snel <rik@snel.it>
  *
- * This file is part of cnoeta.
+ * This file is part of noetty.
  *
  * This program is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -320,16 +320,16 @@ static void read_request(conn_t *c) {
 	if ((s = strcasestr(head, "\r\nContent-Length:"))) {
 		c->body_len = strtoul(s + 17, NULL, 10);
 		if (c->body_len > MAX_BODY) {
-			reply_error(c, 413, "cnoeta: request too large");
+			reply_error(c, 413, "noetty: request too large");
 			goto out;
 		}
 	}
 	if (!(sp = strchr(head, ' ')) || strncmp(sp + 1, p.secret, secret_len) ||
 			sp[1+secret_len] != '/') {
-		reply_error(c, 404, "cnoeta: not found");
+		reply_error(c, 404, "noetty: not found");
 	} else if ((strncmp(head, "POST ", 5) && strncmp(head, "GET ", 4)) ||
 			strcasestr(head, "\r\nTransfer-Encoding:")) {
-		reply_error(c, 501, "cnoeta: only GET, and POST with a Content-Length");
+		reply_error(c, 501, "noetty: only GET, and POST with a Content-Length");
 	} else if (c->in.len - c->body >= c->body_len) start_request(c, head);
 out:
 	free(head);
@@ -353,7 +353,7 @@ static void finish_request(conn_t *c, CURLcode res) {
 	} else {
 		log_response(c, curl_easy_strerror(res));
 		if (!c->head_sent) {
-			char *msg = easprintf("cnoeta: %s: %s", p.origin, curl_easy_strerror(res));
+			char *msg = easprintf("noetty: %s: %s", p.origin, curl_easy_strerror(res));
 			reply_error(c, 502, msg);
 			free(msg);
 		}
