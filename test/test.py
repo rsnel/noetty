@@ -61,6 +61,8 @@ def log(): return [json.loads(l) for l in open(max(glob.glob(tmp + "/home/.local
 try:
     s = Session("--permission-mode", "default")
     check("starts", s.wait("/help for help") and s.wait("> "))
+    s.send("visible"); check("typing is echoed", s.wait("visible"))
+    s.send("\x15"); s.idle()
     s.send("hello\r")
     check("reply", s.wait("Hello from") and s.wait("the mock.") and s.wait("1 call") and s.wait("> "))
     check("escape sequences are defused", b"\x1b]52" not in s.out and b"^[]52;c;" in s.out)

@@ -72,6 +72,13 @@ static void set_tty(const struct termios *t) {
 	while (tcsetattr(STDIN_FILENO, TCSADRAIN, t) && errno == EINTR);
 }
 
+/* readline does not show what is typed if echo was off when it started, and
+ * we did that ourselves */
+static void prep_terminal(int meta) {
+	rl_prep_terminal(meta);
+	rl_tty_set_echoing(1);
+}
+
 static void restore_tty(void) {
 	set_tty(&ui.saved);
 	// bracketed paste off, normal colours
@@ -96,6 +103,7 @@ void ui_init(void (*on_line)(char*), const char *histfile) {
 
 	rl_readline_name = "noetty";
 	rl_catch_signals = 0;
+	rl_prep_term_function = prep_terminal;
 	rl_catch_sigwinch = 0;
 	rl_attempted_completion_function = complete;
 	rl_variable_bind("enable-bracketed-paste", "on");
@@ -201,7 +209,7 @@ void ui_continued(void) {
 	set_tty(&ui.quiet);
 	printf("\033[?2004h");
 	if (ui.shown) {
-		rl_prep_terminal(1);
+		prep_terminal(1);
 		rl_on_new_line();
 		rl_redisplay();
 	}
