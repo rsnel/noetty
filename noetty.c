@@ -73,6 +73,8 @@ static struct {
 	int streamed;		// text of this reply was printed while it arrived
 	int thinking;
 	int asking;		// the prompt is for the first ask
+	int replaying;		// the history of a continued session arrives
+	double replay_at;	// time of the last old prompt
 	int steer;		// noeta tells us when a prompt is read (steer.py)
 	double busy_since, quit_since, ask_since, key_since, cost_since;
 	long long context, window;	// tokens
@@ -253,7 +255,7 @@ static void send_prompt(const char *text) {
 	*wp = w;
 	engine_send(json_pack("{ss,ss,s{ss,so}}", "type", "user", "uuid", w->uuid,
 				"message", "role", "user", "content", j));
-	if (st.busy) show_waiting();
+	if (st.busy || !st.session || st.replaying) show_waiting();
 	else prompt_taken(NULL);
 }
 
@@ -353,6 +355,11 @@ static void on_assistant(const json_t *message) {
 	md_end();
 	ui_newline();
 	json_array_foreach(json_object_get(message, "content"), i, b) {
+		// normally it was printed while it arrived
+		if (st.replaying && *str(b, "thinking")) {
+			ui_text(DIM, str(b, "thinking"), strlen(str(b, "thinking")));
+			ui_newline();
+		}
 		if (is(b, "type", "text") && !st.streamed) {
 			md_text(str(b, "text"), strlen(str(b, "text")));
 			md_end();
@@ -364,6 +371,7 @@ static void on_assistant(const json_t *message) {
 		}
 	}
 	st.streamed = 0;
+	if (st.replaying) return;
 	usage = json_object_get(message, "usage");
 	st.context = json_integer_value(json_object_get(usage, "input_tokens")) +
 		json_integer_value(json_object_get(usage, "cache_creation_input_tokens")) +
@@ -416,6 +424,7 @@ static void on_init(const json_t *msg) {
 	set_str(&st.model, str(msg, "model"));
 	st.steer = json_is_true(json_object_get(msg, "noetty_steer"));
 	proxy_log_note("session", "session_id", st.session);
+	st.replaying = json_is_true(json_object_get(msg, "noetty_replay"));
 	ask_context('s');
 	ask_cost('s');
 	ui_printf(BOLD, "noetty");
@@ -423,6 +432,23 @@ static void on_init(const json_t *msg) {
 	if (!strcmp(st.mode, "bypassPermissions"))
 		ui_printf(PLAIN, "permission mode bypassPermissions asks for almost nothing, see /mode\n");
 	ui_printf(DIM, "log: %s\n/help for help\n", proxy_logfile());
+	// typed before noeta was ready
+	if (!st.steer) prompt_taken(NULL);
+}
+
+/* the history is complete, from here on everything is new */
+static void on_replayed(void) {
+	time_t t = st.replay_at;
+	struct tm tm;
+	char s[32];
+
+	if (!st.replaying) return;
+	st.replaying = 0;
+	if (!t) return;
+	localtime_r(&t, &tm);
+	strftime(s, sizeof(s), "%Y-%m-%d %H:%M", &tm);
+	ui_newline();
+	ui_printf(DIM, "-- continued, the last prompt was at %s\n", s);
 }
 
 static void on_system(const json_t *msg) {
@@ -430,12 +456,17 @@ static void on_system(const json_t *msg) {
 
 	if (!strcmp(type, "init")) on_init(msg);
 	else if (!strcmp(type, "status")) {
-		if (*str(msg, "permissionMode")) set_str(&st.mode, str(msg, "permissionMode"));
+		// init has the mode of now
+		if (*str(msg, "permissionMode") && !st.replaying) set_str(&st.mode, str(msg, "permissionMode"));
 	} else if (!strcmp(type, "local_command_output") || !strcmp(type, "informational"))
 		print_block(PLAIN, str(msg, "content"), 0, "");
 	else if (!strcmp(type, "noetty_taken")) prompt_taken(str(msg, "prompt"));
+	else if (!strcmp(type, "noetty_prompt")) {
+		show_prompt_text(str(msg, "content"));
+		st.replay_at = json_number_value(json_object_get(msg, "at"));
+	} else if (!strcmp(type, "noetty_replayed")) on_replayed();
 	else if (!strcmp(type, "compact_boundary")) {
-		ask_context('s');
+		if (!st.replaying) ask_context('s');
 		ui_newline();
 		ui_printf(DIM, "(the conversation was compacted)\n");
 	} else if (!strcmp(type, "task_started")) {
@@ -783,6 +814,7 @@ static void show_status(void) {
 
 	if (st.quitting) buf_printf(&b, " stopping noeta ");
 	else if (!st.session) buf_printf(&b, " starting noeta ");
+	else if (st.replaying) buf_printf(&b, " reading the history ");
 	else {
 		if (st.asks && !st.asking)
 			buf_printf(&b, " noeta has a question, first send or clear your line |");

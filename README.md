@@ -56,6 +56,12 @@ yet (code comes per line, a table when it is complete). Code has no border or
 extra indent, so it can be copied. `/raw` shows the markdown itself, `NO_COLOR=1`
 turns the colours off.
 
+## Continuing a session
+
+`-c` and `-r ID` first show the conversation until then, also if it was forked
+or rewound in noeta-tui. A reply that was interrupted is not in it, noeta does
+not keep those (our log does). This too is done by the plugin below.
+
 ## Prompts while the model works
 
 You can type and send while the model is busy. The prompt is shown as "waiting"

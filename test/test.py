@@ -142,7 +142,14 @@ try:
     f = max(glob.glob(tmp + "/home/.local/state/noetty/*.jsonl"), key=os.path.getmtime)
     check("the log is private", os.stat(f).st_mode & 0o777 == 0o600)
 
-    s = Session("-r", sid); s.wait("ready |"); s.send("hello\r")
+    s = Session("-r", sid); s.send("early bird\r"); ok = s.wait("-- continued, the last prompt was at"); new = s.txt
+    check("history is shown", ok and all(x in new for x in (b"> hello",
+        b"second line", b"* Bash", b"  | step", b"I read your message", b"nested two", b"line 2999")))
+    check("  in the right order", 0 < new.find(b"> hello") < new.find(b"> DOTOOL") < new.find(b"* Bash") <
+        new.find(b"> DOASK") < new.find(b"> STEPS") < new.find(b"> STEERED") < new.find(b"I read your") < new.find(b"> MARKDOWN"))
+    check("  a prompt that is typed too early comes after it", s.wait("> early bird") and s.wait("the mock.") and
+        b"> early bird" not in new.split(b"-- continued")[0])
+    s.wait("ready |"); s.send("hello\r")
     check("continue a session", s.wait("the mock.") and any("first line" in json.dumps(r["body"]) for r in log() if r["type"] == "request"))
     s.wait("ready |"); s.close()
     s = Session(NOETA_BASE_URL="http://127.0.0.1:1"); s.wait("ready |"); s.send("hello\r"); 
