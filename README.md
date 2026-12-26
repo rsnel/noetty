@@ -50,7 +50,7 @@ conversation, so long sessions give large files, and nothing deletes them.
 
 ## Status line
 
-    busy 14 s | receiving in 2.1 out 0.0 kB/s | MODEL | context 12.3k/128k 10% | $0.0123 | auto
+    busy 14 s | receiving in 2.1 out 0.0 kB/s | MODEL | context 12.3k/128k 10% | $0.0123 | auto | ~/src/hash
 
 - `connecting`, `sending`, `waiting` (for the first byte of the reply) and
   `receiving` are about the request to the model; `waiting 8 s` means that
@@ -61,7 +61,8 @@ conversation, so long sessions give large files, and nothing deletes them.
 - only `busy`: noeta itself is working, or waits before it tries again
 
 The speed is the average of the last 3 seconds. Below 100 columns the line is
-shorter.
+shorter. The work directory comes last and loses its first parts (`.../hash`) if
+there is no room, or is left out.
 
 ## Markdown
 

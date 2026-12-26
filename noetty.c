@@ -91,7 +91,7 @@ static struct {
 	unsigned long requests;	// proxy_requests() at the start of this turn
 	unsigned long nrequest;	// for the ids of our control requests
 	int log_warned;
-	char *session, *mode, *model, *new_model;
+	char *session, *mode, *model, *new_model, *cwd;
 	waiting_t *waiting;
 	tool_t *tools;
 	int net_active;		// requests
@@ -469,6 +469,7 @@ static void on_init(const json_t *msg) {
 	set_str(&st.session, str(msg, "session_id"));
 	set_str(&st.mode, str(msg, "permissionMode"));
 	set_str(&st.model, str(msg, "model"));
+	set_str(&st.cwd, str(msg, "cwd"));
 	st.steer = json_is_true(json_object_get(msg, "noetty_steer"));
 	proxy_log_note("session", "session_id", st.session);
 	st.replaying = json_is_true(json_object_get(msg, "noetty_replay"));
@@ -889,6 +890,24 @@ static void print_activity(buf_t *b, const net_t *net) {
 	buf_printf(b, " in %.1f out %.1f kB/s |", st.in, st.out);
 }
 
+/* the work directory, without its first parts if there is no room for them,
+ * or nothing at all if even the last part does not fit */
+static void print_cwd(buf_t *b) {
+	int room = ui_width() - 1 - ui_text_width(b->data, b->len) - 3;	// "| " and " "
+	const char *home = getenv("HOME"), *s = st.cwd, *before = "";
+	size_t len = strlen(home);
+
+	if (len > 1 && !strncmp(s, home, len) && (!s[len] || s[len] == '/')) {
+		before = "~";
+		s += len;
+	}
+	while (ui_text_width(before, strlen(before)) + ui_text_width(s, strlen(s)) > room) {
+		before = "...";
+		if (!*s || !(s = strchr(s + 1, '/'))) return;
+	}
+	if (*before || *s) buf_printf(b, "| %s%s ", before, s);
+}
+
 static void show_status(void) {
 	buf_t b = { 0 };
 	int narrow = ui_width() < 100;
@@ -917,6 +936,7 @@ static void show_status(void) {
 		}
 		if (st.window) buf_printf(&b, "%.0f%%", 100.0*st.context/st.window);
 		buf_printf(&b, " | $%.4f | %s ", st.cost, st.mode);
+		print_cwd(&b);
 	}
 	ui_status(b.data);
 	buf_free(&b);
@@ -1233,6 +1253,7 @@ int main(int argc, char **argv) {
 	free(st.mode);
 	free(st.model);
 	free(st.new_model);
+	free(st.cwd);
 	free(args);
 	free(provider);
 	free(upstream);
