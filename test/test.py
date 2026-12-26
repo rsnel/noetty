@@ -31,7 +31,7 @@ class Session:
             try: new = os.read(self.fd, 65536)
             except OSError: return False
             self.out += new
-            new = re.sub(rb"\x1b(\[[?0-9;]*[a-zA-Z]|[78D])", b"", self.rest + new)
+            new = re.sub(rb"\x1b(\[[?>0-9;]*[a-zA-Z]|[78D])", b"", self.rest + new)
             i = new.rfind(b"\x1b")
             self.rest = new[i:] if i >= 0 else b""
             self.txt += new[:i] if i >= 0 else new
@@ -71,6 +71,7 @@ try:
     s.send("\x15"); s.idle()
     s.send("hello\r")
     check("reply", s.wait("Hello ") and s.wait("from ^[") and s.wait("the mock.") and s.wait("1 call") and s.wait("ready |"))
+    check("empty lines around a prompt", re.search(rb"/help for help\r?\n[^\n]*\r?\n[^\n]*> hello\r?\n[^\n]*\r?\n", s.txt))
     check("escape sequences are defused", b"\x1b]52" not in s.out and b"^[]52;c;" in s.out)
     s.send("\x1b[200~first line\nsecond line\x1b[201~"); s.idle(); s.send("\r")
     check("paste of two lines is one prompt", s.wait("the mock.") and s.wait("ready |"))
@@ -113,7 +114,7 @@ try:
     s.send("res"); s.idle(); mark = len(s.out)
     fcntl.ioctl(s.fd, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 70, 0, 0)); s.idle(0.6)
     asked = b"\x1b[6n" in s.out[mark:]
-    s.send("i\x1b[28;6Rze"); s.idle()
+    s.send("i\x1b[28;6R\x1b[28;6R\x1b[30;70Rze"); s.idle()
     check("resize, with a late answer of the terminal", asked and s.wait("> resize") and b";" not in s.txt[-9:])
     s.send("\x15")
     s.send("half a line"); s.idle(); s.send("\x03"); s.idle(); s.send("hello again\r")

@@ -266,8 +266,9 @@ static void show_waiting(void) {
 }
 
 static void show_prompt_text(const char *text) {
-	ui_newline();
+	ui_empty_line();
 	ui_printf(BOLD, "> %s\n", text);
+	ui_empty_line();
 }
 
 /* the model reads the prompt with this uuid, NULL means the first one */
@@ -830,7 +831,6 @@ static void read_signals(void) {
 			break;
 		case SIGWINCH:
 			ui_resize();
-			ui_input_queued();
 			break;
 		case SIGTSTP:
 			ui_suspend();
@@ -964,6 +964,7 @@ static void loop(void) {
 		show_prompt();
 		show_status();
 		ui_flush();
+		if (ui_input_queued()) continue;
 
 		w[n].fd = sigpipe[0];
 		w[n++].events = CURL_WAIT_POLLIN;
@@ -981,7 +982,7 @@ static void loop(void) {
 		}
 		w[n].fd = STDIN_FILENO;
 		w[tty = n++].events = CURL_WAIT_POLLIN;
-		proxy_poll(w, n, st.asks?250:(st.busy || st.quitting || st.net_active)?1000:60000);
+		proxy_poll(w, n, ui_resizing()?20:st.asks?250:(st.busy || st.quitting || st.net_active)?1000:60000);
 		check_proxy();
 
 		if (w[0].revents) read_signals();

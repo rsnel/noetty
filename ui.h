@@ -29,7 +29,7 @@ typedef unsigned int style_t;
 
 /* The output scrolls in the normal screen of the terminal, only the last few
  * lines are kept out of that (with a scroll region), for the status line and
- * the prompt. The mouse is left alone. So selecting text, pasting with the
+ * the prompt; until the screen is full they are just below the output. The mouse is left alone. So selecting text, pasting with the
  * middle button and the scrollback work as in the shell. ncurses would take
  * the whole screen, without scrollback.
  *
@@ -54,6 +54,9 @@ int ui_width(void);
 /* start at the beginning of a line */
 void ui_newline(void);
 
+/* the same, and have an empty line above it */
+void ui_empty_line(void);
+
 void ui_status(const char*);
 
 /* lines above the status line, for example prompts that wait */
@@ -67,8 +70,8 @@ void ui_flush(void);
 /* stdin is readable */
 void ui_input(void);
 
-/* handle the keys that came during ui_resize() */
-void ui_input_queued(void);
+/* handle keys that came with an answer of the terminal, returns if there were */
+int ui_input_queued(void);
 
 /* the number of bytes that is typed on the current line */
 int ui_typed(void);
@@ -76,7 +79,11 @@ int ui_typed(void);
 /* throw away the current line */
 void ui_clear_line(void);
 
+/* The size of the terminal changes. Nothing is printed until that is over,
+ * call ui_flush() often as long as ui_resizing() */
 void ui_resize(void);
+
+int ui_resizing(void);
 
 /* ctrl-z, returns when we may continue */
 void ui_suspend(void);

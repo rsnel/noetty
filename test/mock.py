@@ -39,6 +39,9 @@ class H(BaseHTTPRequestHandler):
             elif "DOASK" in txt: tool("AskUserQuestion",{"questions":[{"question":"Which colour?","header":"Colour","multiSelect":False,"options":[{"label":"Red","description":"warm"},{"label":"Blue","description":"cool"}]}]}); stop="tool_use"
             elif "SLOW" in txt: text(["tick%d "%i for i in range(200)],0.1)
             elif "DROP" in txt and not dropped: dropped.append(1); text(["partial"]); s.close_connection=True; s.connection.close(); return
+            elif "NUMS" in txt:   # for resize.py
+                from resize import LINES
+                all="\n".join(LINES)+"\n"; text([all[i:i+9] for i in range(0,len(all),9)],0.004)
             elif "MARKDOWN" in txt:
                 md=open(__file__.replace("mock.py","md.txt")).read(); text([md[i:i+3] for i in range(0,len(md),3)],0.001)
             elif "STALL" in txt:

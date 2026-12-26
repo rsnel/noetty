@@ -48,6 +48,13 @@ conversation, so long sessions give large files, and nothing deletes them.
   does not know which rule that is.
 - `screen` and the Linux console may not keep the output in their scrollback.
 
+## Changing the size of the window
+
+noetty waits until the size is stable for 0.1 second (0.4 in tmux) and then puts
+the prompt and the last line in order. If text was on its way to the terminal
+just then, the last screen is printed again. Then a few lines can be in the
+scrollback twice, but nothing gets lost.
+
 ## Status line
 
     busy 14 s | receiving in 2.1 out 0.0 kB/s | MODEL | context 12.3k/128k 10% | $0.0123 | auto | ~/src/hash
@@ -90,7 +97,9 @@ done. The plugin is not recorded in the session, noeta-tui can still open it.
 A question of noeta only takes the prompt when it is empty and you did not type
 for a second, so you can't approve anything by accident.
 
-`make check NOETA=/path/to/noeta` runs the tests, with a fake model.
+`make check NOETA=/path/to/noeta` runs the tests, with a fake model. `make
+check-resize` (needs tmux) changes the size of the window at random while text
+arrives, and checks that every line is still there.
 
 ## License
 

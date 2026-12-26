@@ -7,7 +7,7 @@ BINDIR ?= $(PREFIX)/bin
 
 objs := noetty.o ui.o md.o proxy.o buf.o verbose.o steer_py.o
 
-.PHONY: all clean install check
+.PHONY: all clean install check check-resize
 
 all: noetty
 
@@ -36,3 +36,6 @@ check: noetty md_test
 	./md_test test/md.txt 1 | cmp - test/md.expected
 	./md_test test/md.txt 100000 | cmp - test/md.expected
 	python3 test/test.py $(CURDIR)/noetty $(NOETA)
+
+check-resize: noetty
+	python3 test/resize.py $(CURDIR)/noetty $(NOETA)

@@ -23,6 +23,7 @@
 #include <signal.h>
 #include <stdarg.h>
 #include <termios.h>
+#include <time.h>
 #include <unistd.h>
 #include <wchar.h>
 #include <sys/ioctl.h>
@@ -35,6 +36,11 @@
 #define HISTORY_MAX	1000
 #define INPUT_ROWS	10	// at most, a longer prompt scrolls
 #define WAITING_ROWS	3
+#define TAIL_MIN	(128*1024)	// bytes of output that we remember, at least
+#define QUIET_TIME	0.1	// seconds without a resize, before we draw again
+#define SETTLE_TIME	0.1	// seconds, the terminal has seen what we wrote before that
+#define TMUX_TIME	0.4	// the same in tmux
+#define ANSWER_TIME	300	// ms, for the terminal to tell where the cursor is
 
 /* one line of the panel, the panel is everything below the output */
 typedef struct row_s {
@@ -48,7 +54,24 @@ static struct {
 	const char *histfile;
 	int ready;		// the terminal is ours
 	int history, color, in_line;
-	int height, width;
+	int height, width;	// what we use, not smaller than what we need
+	int real_height, real_width;
+	int old_width;		// of the last time that we knew what was where
+	buf_t tail;		// the last part of the output, as it was printed
+	int trimmed;		// the tail is not all of it
+	size_t line_len;	// length of the last line in tail
+	size_t line_shown;	// the part of that line that is on the screen
+	size_t recent[2];	// this much was printed since recent_since, and
+	double recent_since;	// in at least one settle_time() before that too
+	size_t held;		// this much of tail waits until the resize is over
+	int newlines;		// at the end of the output
+	int out_row, out_col;	// where the output goes on
+	int tmux;		// tells us about a new size too late
+	int no_reflow;		// this terminal does not wrap old lines again
+	int retries;
+	int resizing, unsure;	// unsure: something we wrote was still on its way
+	int max_height, max_width;	// while we were unsure
+	double resize_since, write_since;
 	int in_output;		// the cursor is in the output, not in the prompt
 	int dirty;		// 2: draw all of the panel
 	char *status, *prompt;
@@ -58,6 +81,7 @@ static struct {
 	buf_t keys;		// read, but not by readline yet
 	row_t *rows;		// the panel as it is on the screen
 	int nrows;
+	int top;		// the row where the panel starts, just below the output
 	int cur_row, cur_col;	// the cursor in the panel
 	char **words;
 	size_t nwords;
@@ -221,6 +245,49 @@ static void add_input(row_t **rows, int *n, int max) {
 	free(in);
 }
 
+static double now(void) {
+	struct timespec ts;
+
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return ts.tv_sec + ts.tv_nsec/1e9;
+}
+
+/* follow the cursor through text that we printed, on a screen with this
+ * width; the row can become larger than the screen */
+static void follow(const char *s, size_t len, int width, int *row, int *col) {
+	const char *end = s + len;
+	char out[16];
+	int w;
+
+	while (s < end) {
+		if (*s == '\033') {
+			// only colours
+			while (s < end && *s != 'm') s++;
+			s++;
+		} else if (*s == '\n') {
+			(*row)++;
+			*col = 0;
+			s++;
+		} else if (*s == '\t') {
+			*col = (*col|7) + 1;
+			if (*col >= width) *col = width - 1;
+			s++;
+		} else {
+			s += printable(s, end, out, &w);
+			if (*col + w > width) {
+				(*row)++;
+				*col = 0;
+			}
+			*col += w;
+		}
+	}
+}
+
+/* the last len bytes of the output */
+static const char *tail(size_t len) {
+	return ui.tail.data + ui.tail.len - len;
+}
+
 static void go(int row, int col) {
 	printf("\033[%d;%dH", row + 1, col + 1);
 }
@@ -238,20 +305,51 @@ static void end_output(void) {
 	ui.in_output = 0;
 }
 
+/* the output is everything above the panel, this moves the cursor too */
+static void set_region(void) {
+	printf("\033[1;%dr", ui.top);
+}
+
+/* Put the cursor where the output goes on, line is the part of the last line
+ * that is on the screen. If that ends in the last column then the terminal
+ * is about to wrap. It only knows that if the line is printed again. */
+static void go_output(const char *line, size_t len) {
+	int n = 0, col = 0;
+
+	if (ui.out_col >= ui.width) {
+		follow(line, len, ui.width, &n, &col);
+		if (n <= ui.out_row) {
+			go(ui.out_row - n, 0);
+			fwrite(line, 1, len, stdout);
+			return;
+		}
+	}
+	go(ui.out_row, ui.out_col < ui.width?ui.out_col:ui.width - 1);
+}
+
+/* move the output up, to have more room below it */
+static void scroll_output(int n) {
+	go(ui.top - 1, 0);
+	for (int i = 0; i < n; i++) putchar('\n');
+	ui.out_row -= n;
+}
+
 /* change the size of the panel, the output moves up if it is in the way */
 static void set_panel(int n) {
+	int over = ui.top + n - ui.height;
+
 	begin_output();
-	if (n > ui.nrows) {
-		for (int i = ui.nrows; i < n; i++) printf("\033D");
-		printf("\033[%dA", n - ui.nrows);
+	if (over > 0) {
+		scroll_output(over);
+		ui.top -= over;
 	}
-	end_output();
-	// this moves the cursor too
-	printf("\033[1;%dr", ui.height - n);
-	for (int i = n; i < ui.nrows; i++) {
-		go(ui.height - i - 1, 0);
+	set_region();
+	for (int i = n; i < ui.nrows && ui.top + i < ui.height; i++) {
+		go(ui.top + i, 0);
 		printf("\033[K");
 	}
+	go_output(tail(ui.line_shown), ui.line_shown);
+	end_output();
 }
 
 static void draw_row(int row, const row_t *r) {
@@ -279,25 +377,107 @@ static void draw_panel(void) {
 	// only what changed, that is better for a selection
 	for (int i = 0; i < n; i++)
 		if (all || strcmp(rows[i].text.data, ui.rows[i].text.data))
-			draw_row(ui.height - n + i, &rows[i]);
+			draw_row(ui.top + i, &rows[i]);
 	free_rows(ui.rows, ui.nrows);
 	ui.rows = rows;
 	ui.nrows = n;
 	ui.dirty = 0;
 }
 
+static void get_size(void) {
+	struct winsize w;
+
+	ui.height = 24;
+	ui.width = 80;
+	if (!ioctl(STDOUT_FILENO, TIOCGWINSZ, &w) && w.ws_row && w.ws_col) {
+		ui.height = w.ws_row;
+		ui.width = w.ws_col;
+	}
+	ui.real_height = ui.height;
+	ui.real_width = ui.width;
+	// less makes no sense, and would give a wrong scroll region
+	if (ui.height < 5) ui.height = 5;
+	if (ui.width < 10) ui.width = 10;
+	rl_set_screen_size(ui.height, ui.width);
+}
+
+static void repair(void);
+
+/* the terminal has certainly seen what we wrote before that */
+static double settle_time(void) {
+	return ui.tmux?TMUX_TIME:SETTLE_TIME;
+}
+
+static double quiet_time(void) {
+	return ui.tmux?TMUX_TIME:QUIET_TIME;
+}
+
+/* the last len bytes of the output were printed just now */
+static void printed(size_t len, int again) {
+	double t = now();
+
+	if (t - ui.recent_since >= settle_time()) {
+		ui.recent[1] = t - ui.recent_since < 2*settle_time()?ui.recent[0]:0;
+		ui.recent[0] = 0;
+		ui.recent_since = t;
+	}
+	for (int i = 0; i < 2; i++) {
+		if (!again) ui.recent[i] += len;
+		else if (ui.recent[i] < len) ui.recent[i] = len;
+	}
+	ui.write_since = t;
+}
+
+static void begin_resize(void) {
+	if (!ui.resizing) {
+		ui.unsure = 0;
+		ui.max_height = ui.height;
+		ui.max_width = ui.width;
+	}
+	get_size();
+	ui.resizing = 1;
+	ui.resize_since = now();
+	if (ui.resize_since - ui.write_since < settle_time()) {
+		ui.unsure = 1;
+		if (ui.height > ui.max_height) ui.max_height = ui.height;
+		if (ui.width > ui.max_width) ui.max_width = ui.width;
+	}
+}
+
+static int size_changed(void) {
+	struct winsize w;
+
+	return !ioctl(STDOUT_FILENO, TIOCGWINSZ, &w) && w.ws_row && w.ws_col &&
+		(w.ws_row != ui.real_height || w.ws_col != ui.real_width);
+}
+
+int ui_resizing(void) {
+	return ui.resizing;
+}
+
 void ui_flush(void) {
-	int moved = ui.in_output;
+	int moved;
 
 	if (!ui.ready) return;
+	if (size_changed()) {
+		begin_resize();
+	}
+	if (ui.resizing) {
+		// what is on the screen moves, wait until that is over
+		if (now() - ui.resize_since < quiet_time()) return;
+		repair();
+		if (ui.resizing) return;
+	}
+	moved = ui.in_output;
 	end_output();
 	if (ui.dirty || moved) {
 		if (ui.dirty) {
 			printf("\033[?25l");
 			draw_panel();
 		}
-		go(ui.height - ui.nrows + ui.cur_row, ui.cur_col);
+		go(ui.top + ui.cur_row, ui.cur_col);
 		printf("\033[?25h");
+		ui.write_since = now();
 	}
 	fflush(stdout);
 }
@@ -368,21 +548,6 @@ static void set_tty(const struct termios *t) {
 	while (tcsetattr(STDIN_FILENO, TCSADRAIN, t) && errno == EINTR);
 }
 
-static void get_size(void) {
-	struct winsize w;
-
-	ui.height = 24;
-	ui.width = 80;
-	if (!ioctl(STDOUT_FILENO, TIOCGWINSZ, &w) && w.ws_row && w.ws_col) {
-		ui.height = w.ws_row;
-		ui.width = w.ws_col;
-	}
-	// less makes no sense, and would give a wrong scroll region
-	if (ui.height < 5) ui.height = 5;
-	if (ui.width < 10) ui.width = 10;
-	rl_set_screen_size(ui.height, ui.width);
-}
-
 /* start to use the bottom of the screen, the cursor must be at the start of
  * the line where the output will go on */
 static void open_panel(void) {
@@ -390,12 +555,15 @@ static void open_panel(void) {
 	free_rows(ui.rows, ui.nrows);
 	ui.rows = NULL;
 	ui.nrows = ui.in_output = 0;
+	ui.cur_row = ui.cur_col = 0;
+	ui.top = ui.out_row + 1;
 	ui.dirty = 2;
 	ui.ready = 1;
 }
 
 static void close_panel(void) {
 	if (!ui.ready) return;
+	if (ui.resizing) repair();
 	begin_output();
 	end_output();
 	// the region is the whole screen again, back to the output, the panel is
@@ -405,6 +573,28 @@ static void close_panel(void) {
 	printf("\033[J\033[?25h\033[?2004l");
 	fflush(stdout);
 	ui.in_line = ui.ready = 0;
+}
+
+static int read_answer(int wait, int *height, int *width);
+
+/* begin at the place of the cursor, what is above it is not ours */
+static void start_output(void) {
+	int row;
+
+	// a terminal that does not know the first question skips it
+	printf("\033[>c\033[6n");
+	fflush(stdout);
+	ui.answers++;
+	row = read_answer(ANSWER_TIME, NULL, NULL);
+	ui.out_row = (row < 1 || row > ui.height)?ui.height - 1:row - 1;
+	ui.out_col = 0;
+	buf_free(&ui.tail);
+	ui.line_len = ui.line_shown = ui.held = 0;
+	ui.recent[0] = ui.recent[1] = 0;
+	ui.trimmed = ui.in_line = ui.resizing = 0;
+	ui.newlines = 2;
+	ui.old_width = ui.width;
+	open_panel();
 }
 
 static void at_exit(void) {
@@ -442,7 +632,7 @@ void ui_init(void (*on_line)(char*), const char *histfile) {
 
 	get_size();
 	rl_callback_handler_install("", got_line);
-	open_panel();
+	start_output();
 }
 
 void ui_free(void) {
@@ -458,6 +648,7 @@ void ui_free(void) {
 	ui.rows = NULL;
 	ui.nrows = 0;
 	buf_free(&ui.keys);
+	buf_free(&ui.tail);
 	free(ui.status);
 	free(ui.prompt);
 	ui.status = ui.prompt = NULL;
@@ -503,60 +694,157 @@ void ui_clear_line(void) {
 
 /* The terminal tells where the cursor is if we ask. The answer comes between
  * the keys, those go to readline. It can be late, therefore we count what we
- * are waiting for. Returns the row or -1 */
-static int read_answer(void) {
+ * are waiting for. Returns the row or -1, after at most wait ms. If there is
+ * a second question, about the lower right corner, then it is the size */
+static int read_answer(int wait, int *height, int *width) {
 	char b[32];
-	int len = 0, row = -1, col;
+	int len = 0, row = -1, last = -1, col, model;
+	double end = now() + wait/1000.0;
 	struct pollfd p = { .fd = STDIN_FILENO, .events = POLLIN };
 
-	while (ui.answers && poll(&p, 1, 300) > 0 && read(STDIN_FILENO, b + len, 1) == 1) {
+	while (ui.answers) {
+		int left = (end - now())*1000;
+		if (left < 0) left = 0;
+		// the rest of a sequence is never far away
+		if (poll(&p, 1, len && left < 50?50:left) <= 0 ||
+				read(STDIN_FILENO, b + len, 1) != 1) break;
 		len++;
 		if (len > 2 && b[len-1] == 'R') {
 			b[len] = '\0';
-			if (sscanf(b, "\033[%d;%dR", &row, &col) != 2) row = -1;
+			row = last;
+			if (sscanf(b, "\033[%d;%dR", &last, &col) != 2) last = -1;
 			ui.answers--;
 			len = 0;
+		} else if (len > 3 && b[2] == '>' && b[len-1] == 'c') {
+			b[len] = '\0';
+			// xterm and screen
+			if (sscanf(b, "\033[>%d", &model) == 1) {
+				ui.no_reflow = model == 41 || model == 83;
+				ui.tmux = model == 84;
+			}
+			len = 0;
 		} else if (b[0] != '\033' || (len == 2 && b[1] != '[') ||
-				(len > 2 && !strchr("0123456789;", b[len-1])) || len == sizeof(b) - 1) {
+				(len > 2 && !strchr("0123456789;>", b[len-1])) || len == sizeof(b) - 1) {
 			buf_add(&ui.keys, b, len);
 			len = 0;
 		}
 	}
-	buf_add(&ui.keys, b, len);
+	if (len) buf_add(&ui.keys, b, len);
+	if (!height || ui.answers) return height?-1:last;
+	*height = last;
+	*width = col;
 
 	return row;
 }
 
-void ui_input_queued(void) {
+int ui_input_queued(void) {
+	int some = ui.keys.pos < ui.keys.len;
+
 	while (ui.keys.pos < ui.keys.len) rl_callback_read_char();
+
+	return some;
 }
 
 void ui_input(void) {
-	if (ui.answers) read_answer();
+	if (ui.answers) read_answer(0, NULL, NULL);
 	else rl_callback_read_char();
 	ui_input_queued();
 }
 
-/* The terminal may have wrapped the lines in another way and moved them. The
- * cursor moved along, it tells where our panel is now. */
 void ui_resize(void) {
-	int row, height = ui.height, width = ui.width;
+	// also if the size is what it was, it can have been different
+	if (ui.ready) begin_resize();
+}
 
-	if (!ui.ready) return;
-	ui_flush();
-	get_size();
-	if (height == ui.height && width == ui.width) return;
-	printf("\033[6n");
+/* The row where the last lines of the output start, now that the terminal
+ * may have wrapped the lines in another way and moved them. The cursor moved
+ * along with our panel. The last len bytes that
+ * were shown start there. Returns -1 if the terminal does not answer, -2 if its size
+ * is not what we think, and something smaller than 0 if it is above the screen */
+static int find_line(size_t len) {
+	int row, n = 0, col = 0, real_height, real_width;
+	int width = ui.no_reflow?ui.old_width:ui.width;
+
+	// this goes to the corner and back, it also ends the scroll region
+	printf("\033[?25l\033[6n\0337\033[r\033[999;999H\033[6n\0338");
 	fflush(stdout);
-	ui.answers++;
-	if ((row = read_answer()) < 0) row = ui.height;
-	row -= ui.cur_col/ui.width;
-	for (int i = 0; i < ui.cur_row; i++) row -= 1 + (ui.rows[i].width - 1)/ui.width;
-	if (row < 1) row = 1;
-	printf("\033[r\033[%d;1H\033[J", row);
-	ui.in_line = 0;
+	ui.answers += 2;
+	if ((row = read_answer(ANSWER_TIME, &real_height, &real_width)) < 0) return -1;
+	if (real_height != ui.real_height || real_width != ui.real_width) {
+		// the terminal knows more than the kernel
+		if (ui.retries++ < 20) return -2;
+	} else ui.retries = 0;
+	row--;
+	// from the cursor to the top of the panel
+	if (!ui.no_reflow) row -= ui.cur_col/ui.width;
+	for (int i = 0; i < ui.cur_row; i++)
+		row -= 1 + (ui.no_reflow || !ui.rows[i].width?0:(ui.rows[i].width - 1)/ui.width);
+	// and to the start of the lines above that
+	row--;
+	follow(tail(len + ui.held), len, width, &n, &col);
+
+	return row - n < 0?-3:row - n;
+}
+
+/* The size of the terminal is stable again. Normally only the panel and the
+ * line that is not complete yet are printed again. But if the terminal got
+ * something from us while its size changed, there is no telling where that
+ * went, then we print the whole screen again. A line that already scrolled
+ * away can be there twice after that, but nothing is lost. */
+static void repair(void) {
+	size_t shown = ui.tail.len - ui.tail.pos - ui.held, len = ui.line_shown;
+	size_t recent = now() - ui.recent_since < 2*settle_time() + quiet_time()?ui.recent[1]:ui.recent[0];
+	int row, col = 0, rows = 0;
+
+	// complete lines: what can have been damaged since the resize began, it may
+	// have scrolled away already, and what was on the screen before that
+	if (ui.unsure) while (len < shown) {
+		const char *s = tail(ui.held + len), *start = tail(ui.held + shown);
+		const char *line = s - 1;
+		int c = 0;
+		while (line > start && line[-1] != '\n') line--;
+		if (len >= recent) follow(line, s - line, ui.max_width, &rows, &c);
+		len += s - line;
+		if (rows >= ui.max_height - ui.nrows && rows >= ui.height - ui.nrows) break;
+	}
+
+	row = find_line(len);
+	if (row == -2 || size_changed()) {
+		begin_resize();
+		return;
+	}
+	if (row < 0 || row >= ui.height) {
+		// the line starts above the screen
+		if (!ui.unsure) {
+			ui.unsure = 1;
+			ui.max_height = ui.height;
+			ui.max_width = ui.width;
+			repair();
+			return;
+		}
+		row = 0;
+	} else if (ui.unsure && (ui.trimmed || len < shown)) row = 0;
+
+	printf("\033[?25l\033[r");
+	go(row, 0);
+	// line by line: tmux saves the screen in its scrollback if we clear it,
+	// and VTE saves lines that we delete
+	for (int i = row; i < ui.height; i++) {
+		go(i, 0);
+		printf("\033[2K");
+	}
+	go(row, 0);
+	len += ui.held;
+	if (len) fwrite(tail(len), 1, len, stdout);
+	follow(tail(len), len, ui.width, &row, &col);
+	ui.out_row = row < ui.height?row:ui.height - 1;
+	ui.out_col = col;
+	ui.held = 0;
+	ui.line_shown = ui.line_len;
+	ui.resizing = ui.unsure = 0;
+	ui.old_width = ui.width;
 	open_panel();
-	ui_flush();
+	printed(len, 1);
 }
 
 void ui_suspend(void) {
@@ -570,17 +858,97 @@ void ui_suspend(void) {
 	set_tty(&t);
 	get_size();
 	printf("\r");
-	open_panel();
+	start_output();
 	ui_flush();
 }
 
 /* output */
 
+/* Print one line, or a part of it, without a newline; before is what we
+ * already have of that line. If a line is wrapped at the bottom of the scroll
+ * region, then some terminals (VTE) do not see it as one line anymore, for
+ * copying and for a resize. So we make room first. */
+static void print_part(const char *s, size_t len, size_t before) {
+	int max = ui.top - 1, row = ui.out_row, col = ui.out_col, room;
+
+	follow(s, len, ui.width, &row, &col);
+	room = row - max;
+	if (row > ui.out_row && room > 0 && room <= ui.out_row) {
+		scroll_output(room);
+		go_output(s - before, before);
+	}
+	fwrite(s, 1, len, stdout);
+	follow(s, len, ui.width, &ui.out_row, &ui.out_col);
+	if (ui.out_row > max) ui.out_row = max;
+}
+
+/* all output goes through here, it only has colours and what printable() and
+ * ui_text() let through */
+static void output(const char *s, size_t len) {
+	const char *nl = memrchr(s, '\n', len);
+
+	if (ui.ready && !ui.resizing && size_changed()) {
+		begin_resize();
+	}
+	buf_add(&ui.tail, s, len);
+	if (nl) ui.line_len = s + len - nl - 1;
+	else ui.line_len += len;
+
+	if (ui.ready && ui.resizing) ui.held += len;
+	else {
+		const char *part = tail(len), *end = part + len;
+		size_t before = ui.line_shown;
+		int row = ui.out_row, col = ui.out_col;
+
+		begin_output();
+		// as long as the screen is not full, the panel moves down
+		follow(part, len, ui.width, &row, &col);
+		if (row + 1 > ui.height - ui.nrows) row = ui.height - ui.nrows - 1;
+		if (row + 1 > ui.top) {
+			for (int i = 0; i < ui.nrows; i++) {
+				go(ui.top + i, 0);
+				printf("\033[K");
+			}
+			ui.top = row + 1;
+			set_region();
+			go_output(part - before, before);
+			ui.dirty = 2;
+		}
+		while (part < end) {
+			size_t n;
+			nl = memchr(part, '\n', end - part);
+			n = (nl?nl:end) - part;
+			if (n) print_part(part, n, before);
+			part += n;
+			before = 0;
+			if (!nl) break;
+			putchar('\n');
+			if (ui.out_row < ui.top - 1) ui.out_row++;
+			ui.out_col = 0;
+			part++;
+		}
+		ui.line_shown = ui.line_len;
+		printed(len, 0);
+	}
+
+	if (ui.tail.len - ui.tail.pos > 2*TAIL_MIN + ui.held + ui.line_len) {
+		nl = memchr(tail(TAIL_MIN + ui.held + ui.line_len), '\n', ui.tail.len);
+		buf_consume(&ui.tail, nl + 1 - (ui.tail.data + ui.tail.pos));
+		ui.trimmed = 1;
+	}
+}
+
 void ui_newline(void) {
 	if (!ui.in_line) return;
-	begin_output();
-	printf("\n");
+	output("\n", 1);
 	ui.in_line = 0;
+	ui.newlines = 1;
+}
+
+void ui_empty_line(void) {
+	ui_newline();
+	if (ui.newlines < 2) output("\n", 1);
+	ui.newlines = 2;
 }
 
 int ui_text_width(const char *s, size_t len) {
@@ -601,27 +969,39 @@ int ui_width(void) {
 }
 
 void ui_text(style_t style, const char *s, size_t len) {
-	const char *end = s + len, *last = end - 1;
+	const char *end = s + len;
+	buf_t b = { 0 }, sgr = { 0 };
+	int styled = 0, w;
 	char out[16];
-	int w;
 
 	if (!len) return;
-	begin_output();
 	for (size_t i = 0; i < sizeof(codes)/sizeof(codes[0]) && ui.color; i++)
-		if (style & (1u<<i)) printf("\033[%sm", codes[i]);
+		if (style & (1u<<i)) buf_printf(&sgr, "\033[%sm", codes[i]);
 	while (s < end) {
+		if (*s == '\r' && s + 1 < end && s[1] == '\n') s++;
 		if (*s == '\n') {
-			printf("\n");
-			s++;
-		} else if (*s == '\t') putchar(*s++);
-		else if (*s == '\r' && s + 1 < end && s[1] == '\n') s++;
+			// every line has its own colours, we may have to print it again
+			if (styled) buf_add(&b, "\033[0m", 4);
+			styled = 0;
+			buf_add(&b, s++, 1);
+			ui.newlines++;
+			ui.in_line = 0;
+			continue;
+		}
+		if (sgr.len && !styled) buf_add(&b, sgr.data, sgr.len);
+		styled = sgr.len != 0;
+		ui.newlines = 0;
+		ui.in_line = 1;
+		if (*s == '\t') buf_add(&b, s++, 1);
 		else {
 			s += printable(s, end, out, &w);
-			fputs(out, stdout);
+			buf_add(&b, out, strlen(out));
 		}
 	}
-	if (ui.color && style) fputs("\033[0m", stdout);
-	ui.in_line = *last != '\n';
+	if (styled) buf_add(&b, "\033[0m", 4);
+	output(b.data, b.len);
+	buf_free(&b);
+	buf_free(&sgr);
 }
 
 void ui_printf(style_t style, const char *fmt, ...) {

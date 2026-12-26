@@ -2,3 +2,4 @@
 *.o
 steer_py.c
 /md_test
+__pycache__/
