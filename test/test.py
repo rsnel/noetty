@@ -173,6 +173,10 @@ try:
     check("unreachable model is reported", s.wait("onnect", 30) and s.wait("request failed, trying again")); s.idle(1); s.send("\x03"); s.idle(1)
     s.close()
     check("  and logged", any(r.get("error") and r["type"] == "response" for r in log()))
+    script = tmp + "/noeta-script"
+    open(script, "w").write("#!/bin/sh\nprintf '\\033[?1049h\\033[1;1Hstart screen\\n' >&2\nsleep 30\n"); os.chmod(script, 0o755)
+    s = Session("-n", script)
+    check("a script that drops the arguments is explained", s.wait("must pass on its arguments") and b"start screen" not in s.txt)
     s = Session("-L", "/dev/full/x"); s.idle(); check("bad log directory is fatal", b"fatal" in s.out)
 finally:
     mock.kill()

@@ -17,6 +17,11 @@ noeta itself (Python) still does the work: it runs in the background as
 noeta asks for almost nothing by default (`bypassPermissions`), also here. Use
 `--permission-mode default` to be asked.
 
+If you start noeta with a script of your own (`-n SCRIPT`), it has to pass on
+the arguments: `exec noeta "$@"`. Do not set `NOETA_BASE_URL` or
+`NOETA_PROVIDER` in it, noetty can't see that. Set them in a script that starts
+noetty.
+
 ## The log
 
 noeta gets a base URL on 127.0.0.1, where noetty listens. It logs each request

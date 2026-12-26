@@ -82,6 +82,7 @@ static struct {
 
 static struct {
 	int busy, interrupted, quitting, killed;
+	int not_ours;		// noeta did not start the way we asked
 	int streamed;		// text of this reply was printed while it arrived
 	section_t section;	// of the last output
 	int asking;		// the prompt is for the first ask
@@ -788,6 +789,20 @@ static void on_message(const char *line, size_t len) {
 	json_decref(msg);
 }
 
+/* noeta -p only prints text. If it changes the mode of the terminal then it
+ * shows its own user interface, that would be a mess here */
+static int is_interface(const buf_t *b) {
+	if (st.session || !memmem(b->data + b->pos, b->len - b->pos, "\033[?", 3)) return 0;
+	st.not_ours = st.killed = 1;
+	// it is the leader of its own process group
+	kill(-engine.pid, SIGTERM);
+	close(engine.out);
+	close(engine.err);
+	engine.out = engine.err = -1;
+
+	return 1;
+}
+
 static void read_engine(void) {
 	buf_t *b = &engine.from;
 	char *nl;
@@ -797,6 +812,7 @@ static void read_engine(void) {
 		engine.out = -1;
 		return;
 	}
+	if (is_interface(b)) return;
 	// a line can be large (images), do not search it over and over
 	while ((nl = memchr(b->data + b->pos + engine.scanned, '\n',
 					b->len - b->pos - engine.scanned))) {
@@ -814,6 +830,7 @@ static void read_errors(void) {
 	char *nl;
 	ssize_t ret = buf_read(b, engine.err);
 
+	if (is_interface(b)) return;
 	if (ret <= 0) {
 		if (b->pos < b->len) buf_add(b, "\n", 1);
 		close(engine.err);
@@ -1007,7 +1024,7 @@ static void loop(void) {
 			ui_input();
 		} else if (w[tty].revents) quit();	// the terminal is gone
 		if (out >= 0 && w[out].revents) read_engine();
-		if (err >= 0 && w[err].revents) read_errors();
+		if (err >= 0 && engine.err >= 0 && w[err].revents) read_errors();
 		if (in >= 0 && w[in].revents && buf_write(&engine.to, engine.in)) {
 			close(engine.in);
 			engine.in = -1;
@@ -1277,6 +1294,9 @@ int main(int argc, char **argv) {
 	free(state);
 	free(histfile);
 	free(steer);
+
+	if (st.not_ours) FATAL("%s started its own user interface instead of noeta -p. If it is a "
+			"script, it must pass on its arguments: exec noeta \"$@\"", noeta);
 
 	// a result with an error gives 1, that is no reason to complain
 	return (WIFEXITED(status) && st.nrequest + proxy_requests() == 0)?WEXITSTATUS(status):0;
