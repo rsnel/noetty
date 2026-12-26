@@ -43,6 +43,10 @@ class Session:
             if i >= 0: self.mark = i + len(what.encode()); return True
             if not self.read(0.2): break
         print("   not seen:", what, "\n", self.txt[-1500:].decode(errors="replace")); return False
+    def output(self):
+        """what scrolls: the panel is drawn between saving and restoring the cursor"""
+        o = re.sub(rb"\x1b7.*?\x1b8", b"", self.out, flags=re.S)
+        return re.sub(rb"\x1b(\[[?>0-9;]*[a-zA-Z]|[78D])|\r", b"", o).decode(errors="replace")
     def idle(self, t=0.5):
         end = time.time() + t*slow
         while time.time() < end: self.read(0.1)
@@ -89,6 +93,7 @@ try:
     check("asks again", s.wait("allow?")); s.idle()
     s.send("y\r")
     check("allowed", s.wait("ready |") and os.path.exists(tmp + "/work/made_by_tool"))
+    s.send("SECTIONS\r"); s.wait("in two parts"); s.wait("ready |"); live = s.output()
     s.send("DOASK\r")
     check("question", s.wait("2. Blue") and s.wait("answer")); s.idle(); s.send("2\r")
     check("  answered", s.wait("The tool said") and s.wait("ready |"))
@@ -154,6 +159,9 @@ try:
     s = Session("-r", sid); s.send("early bird\r"); ok = s.wait("-- continued, the last prompt was at"); new = s.txt
     check("history is shown", ok and all(x in new for x in (b"> hello",
         b"second line", b"* Bash", b"  | step", b"I read your message", b"nested two", b"line 2999")))
+    want = "> SECTIONS\n\nfirst I think\n\n* Bash\n  command: echo section\n  description: x\n  | section\n\n" \
+        "think again\n\nthe answer\n\nin two parts\n"
+    check("  empty lines between thinking, tools and answer", want in s.output() and want in live)
     check("  in the right order", 0 < new.find(b"> hello") < new.find(b"> DOTOOL") < new.find(b"* Bash") <
         new.find(b"> DOASK") < new.find(b"> STEPS") < new.find(b"> STEERED") < new.find(b"I read your") < new.find(b"> MARKDOWN"))
     check("  a prompt that is typed too early comes after it", s.wait("> early bird") and s.wait("the mock.") and

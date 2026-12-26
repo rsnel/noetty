@@ -48,6 +48,9 @@ extern const size_t steer_py_len;
 #define COST_TIME	5.0	// seconds between asking what it costs
 #define QUIT_TIME	10	// seconds that noeta gets to stop by itself
 
+/* kinds of output, with an empty line between them */
+typedef enum section_e { NO_SECTION, THINKING, TOOLS, ANSWER } section_t;
+
 /* a question from noeta that waits for the user */
 typedef struct ask_s {
 	struct ask_s *next;
@@ -80,7 +83,7 @@ static struct {
 static struct {
 	int busy, interrupted, quitting, killed;
 	int streamed;		// text of this reply was printed while it arrived
-	int thinking;
+	section_t section;	// of the last output
 	int asking;		// the prompt is for the first ask
 	int replaying;		// the history of a continued session arrives
 	double replay_at;	// time of the last old prompt
@@ -266,6 +269,7 @@ static void show_waiting(void) {
 }
 
 static void show_prompt_text(const char *text) {
+	st.section = NO_SECTION;
 	ui_empty_line();
 	ui_printf(BOLD, "> %s\n", text);
 	ui_empty_line();
@@ -363,6 +367,23 @@ static void print_tool_result(const json_t *block) {
 	}
 }
 
+static void begin_section(section_t section) {
+	if (section == st.section) return;
+	md_end();
+	ui_empty_line();
+	st.section = section;
+}
+
+/* thinking or an answer, or a part of it */
+static void print_reply(section_t section, const char *text) {
+	// models like to start with newlines, or send nothing else
+	if (section != st.section) text += strspn(text, "\r\n");
+	if (!*text) return;
+	begin_section(section);
+	if (section == THINKING) ui_text(DIM, text, strlen(text));
+	else md_text(text, strlen(text));
+}
+
 static void on_stream_event(const json_t *ev) {
 	const char *type = str(ev, "type");
 	json_t *delta = json_object_get(ev, "delta");
@@ -375,19 +396,12 @@ static void on_stream_event(const json_t *ev) {
 			ui_newline();
 			ui_printf(DIM, "(the reply was cut short, trying again)\n");
 		}
-		st.streamed = st.thinking = 0;
+		st.streamed = 0;
 	} else if (!strcmp(type, "content_block_delta")) {
 		const char *text = str(delta, "text"), *thinking = str(delta, "thinking");
-		if (*thinking) {
-			st.thinking = 1;
-			ui_text(DIM, thinking, strlen(thinking));
-		}
-		if (*text) {
-			if (st.thinking) ui_newline();
-			st.thinking = 0;
-			st.streamed = 1;
-			md_text(text, strlen(text));
-		}
+		print_reply(THINKING, thinking);
+		print_reply(ANSWER, text);
+		if (*text) st.streamed = 1;
 	} else if (!strcmp(type, "content_block_stop")) {
 		md_end();
 		ui_newline();
@@ -403,14 +417,15 @@ static void on_assistant(const json_t *message) {
 	json_array_foreach(json_object_get(message, "content"), i, b) {
 		// normally it was printed while it arrived
 		if (st.replaying && *str(b, "thinking")) {
-			ui_text(DIM, str(b, "thinking"), strlen(str(b, "thinking")));
+			print_reply(THINKING, str(b, "thinking"));
 			ui_newline();
 		}
 		if (is(b, "type", "text") && !st.streamed) {
-			md_text(str(b, "text"), strlen(str(b, "text")));
+			print_reply(ANSWER, str(b, "text"));
 			md_end();
 			ui_newline();
 		} else if (is(b, "type", "tool_use")) {
+			begin_section(TOOLS);
 			ui_printf(CYAN, "* %s\n", str(b, "name"));
 			if (!st.replaying) tool_start(str(b, "id"), str(b, "name"));
 			if (!is(b, "name", "AskUserQuestion"))
@@ -762,6 +777,7 @@ static void on_message(const char *line, size_t len) {
 		json_array_foreach(json_object_get(json_object_get(msg, "message"), "content"), i, b)
 			if (is(b, "type", "tool_result")) {
 				tool_stop(str(b, "tool_use_id"));
+				begin_section(TOOLS);
 				print_tool_result(b);
 			}
 	} else if (is(msg, "type", "result")) on_result(msg);

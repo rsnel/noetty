@@ -18,7 +18,11 @@ class H(BaseHTTPRequestHandler):
         txt=json.dumps(msgs[max([i for i,m in enumerate(msgs) if m["role"]=="assistant"],default=-1)+1:])
         if "LATE" in txt: time.sleep(3)
         s.send_response(200); s.send_header("Content-Type","text/event-stream"); s.send_header("Transfer-Encoding","chunked"); s.end_headers()
+        blocks=[-1]
         def ev(d):
+            # every block has its own index
+            if d["type"]=="content_block_start": blocks[0]+=1
+            if "index" in d: d["index"]=blocks[0]
             b=("event: %s\ndata: %s\n\n"%(d["type"],json.dumps(d))).encode(); s.wfile.write(b"%x\r\n%s\r\n"%(len(b),b)); s.wfile.flush()
         ev({"type":"message_start","message":{"id":"m%d"%n,"type":"message","role":"assistant","model":req.get("model"),"content":[],"stop_reason":None,"stop_sequence":None,"usage":{"input_tokens":10,"output_tokens":1}}})
         def text(t,d=0.0):
@@ -31,7 +35,16 @@ class H(BaseHTTPRequestHandler):
             ev({"type":"content_block_stop","index":0})
         stop="end_turn"
         try:
-            if "STEERED" in txt: text(["I read your message in between."])
+            def think(t):
+                ev({"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":"","signature":""}})
+                for w in t: ev({"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":w}})
+                ev({"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"c2ln"}})
+                ev({"type":"content_block_stop","index":0})
+            if "SECTIONS" in json.dumps(msgs[-6:]) and (tr or "SECTIONS" in txt):
+                think(["\n\nfirst I ","think\n\n"] if not tr else ["think again"])
+                if tr: text(["\n","\n","the answer","\n\nin two parts\n"])
+                else: text(["\n\n"]); tool("Bash",{"command":"echo section","description":"x"}); stop="tool_use"
+            elif "STEERED" in txt: text(["I read your message in between."])
             elif "STEPS" in json.dumps(msgs) and "STEERED" not in json.dumps(msgs) and n<400:
                 tool("Bash",{"command":"sleep 1; echo step","description":"wait"}); stop="tool_use"
             elif tr: text(["The tool said: ","done é€😀\n"])
