@@ -32,6 +32,7 @@
 #include "proxy.h"
 
 #define MAX_HEADER	65536
+#define RATE_TIME	3	// seconds, the speed is the average of this
 #define MAX_BODY	(256*1024*1024)
 
 /* one connection serves one request, that keeps it simple */
@@ -44,6 +45,8 @@ typedef struct conn_s {
 	int head_sent, finished;
 	unsigned long n;
 	struct timespec start;
+	struct timespec progress;	// the last time that something happened
+	curl_off_t sent;
 	CURL *easy;
 	struct curl_slist *headers;
 	json_t *resp_headers;
@@ -59,7 +62,11 @@ static struct {
 	unsigned long n;
 	CURLM *multi;
 	conn_t *conns;
-	int direct;
+	int direct, failed;
+	struct {
+		time_t sec;
+		size_t in, out;
+	} traffic[RATE_TIME + 1];	// per second
 } p = { .fd = -1 };
 
 static char *now_str(void) {
@@ -80,6 +87,61 @@ static double seconds_since(const struct timespec *start) {
 
 	clock_gettime(CLOCK_MONOTONIC, &ts);
 	return (ts.tv_sec - start->tv_sec) + (ts.tv_nsec - start->tv_nsec)/1e9;
+}
+
+/* something was received or sent */
+static void count(conn_t *c, size_t in, size_t out) {
+	int i;
+
+	clock_gettime(CLOCK_MONOTONIC, &c->progress);
+	i = c->progress.tv_sec%(RATE_TIME + 1);
+	if (p.traffic[i].sec != c->progress.tv_sec) {
+		p.traffic[i].sec = c->progress.tv_sec;
+		p.traffic[i].in = p.traffic[i].out = 0;
+	}
+	p.traffic[i].in += in;
+	p.traffic[i].out += out;
+}
+
+static void count_sent(conn_t *c) {
+	curl_off_t sent = 0;
+
+	curl_easy_getinfo(c->easy, CURLINFO_SIZE_UPLOAD_T, &sent);
+	if (sent > c->sent) count(c, 0, sent - c->sent);
+	c->sent = sent;
+}
+
+static net_state_t conn_state(const conn_t *c) {
+	curl_off_t ready = 0;
+
+	if (c->resp.len) return NET_RECEIVING;
+	curl_easy_getinfo(c->easy, CURLINFO_PRETRANSFER_TIME_T, &ready);
+	if (!ready) return NET_CONNECTING;
+
+	return (size_t)c->sent < c->body_len?NET_SENDING:NET_WAITING;
+}
+
+void proxy_net(net_t *net) {
+	struct timespec ts;
+	double seconds;
+
+	memset(net, 0, sizeof(*net));
+	net->failed = p.failed;
+	// the newest connection is the first one
+	for (conn_t *c = p.conns; c; c = c->next) {
+		if (!c->easy || c->finished) continue;
+		if (net->active++) continue;
+		net->state = conn_state(c);
+		net->silence = seconds_since(&c->progress);
+	}
+
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	seconds = RATE_TIME + ts.tv_nsec/1e9;
+	for (int i = 0; i <= RATE_TIME; i++) {
+		if (ts.tv_sec - p.traffic[i].sec > RATE_TIME) continue;
+		net->in += p.traffic[i].in/seconds;
+		net->out += p.traffic[i].out/seconds;
+	}
 }
 
 /* the log must be valid UTF-8, bytes that are not are replaced by '?' */
@@ -194,6 +256,7 @@ static size_t on_header(char *data, size_t size, size_t nmemb, void *arg) {
 	size_t len = size*nmemb, n = len;
 	char *colon;
 
+	count(c, len, 0);
 	while (n && isspace((unsigned char)data[n-1])) n--;
 	if (n >= 5 && !strncmp(data, "HTTP/", 5)) json_array_clear(c->resp_headers);
 	else if ((colon = memchr(data, ':', n))) {
@@ -231,6 +294,7 @@ static size_t on_body(char *data, size_t size, size_t nmemb, void *arg) {
 	size_t len = size*nmemb;
 
 	if (!len) return 0;
+	count(c, len, 0);
 	send_head(c);
 	buf_add(&c->resp, data, len);
 	buf_printf(&c->out, "%zx\r\n", len);
@@ -298,6 +362,7 @@ static void start_request(conn_t *c, char *head) {
 	c->complete = 1;
 	c->resp_headers = json_array();
 	clock_gettime(CLOCK_MONOTONIC, &c->start);
+	c->progress = c->start;
 	log_request(c, method, url, headers);
 	setup_easy(c, method, url);
 	curl_multi_add_handle(p.multi, c->easy);
@@ -339,7 +404,8 @@ static void finish_request(conn_t *c, CURLcode res) {
 	long status = 0;
 
 	curl_easy_getinfo(c->easy, CURLINFO_RESPONSE_CODE, &status);
-	if (res != CURLE_OK || status >= 400) {
+	p.failed = res != CURLE_OK || status >= 400;
+	if (p.failed) {
 		free(p.trouble);
 		p.trouble = res != CURLE_OK?
 			easprintf("%s: %s", p.origin, curl_easy_strerror(res)):
@@ -428,6 +494,7 @@ void proxy_poll(struct curl_waitfd *fds, unsigned int n, int timeout) {
 	free(w);
 
 	curl_multi_perform(p.multi, &running);
+	for (c = p.conns; c; c = c->next) if (c->easy && !c->finished) count_sent(c);
 	while ((msg = curl_multi_info_read(p.multi, &left))) {
 		if (msg->msg != CURLMSG_DONE) continue;
 		curl_easy_getinfo(msg->easy_handle, CURLINFO_PRIVATE, &c);

@@ -43,6 +43,8 @@ extern const size_t steer_py_len;
 #define INPUT_LINES	20	// of each argument of a tool
 #define ASK_GUARD	0.4	// seconds, a quicker answer was meant for something else
 #define ASK_SILENCE	1.0	// seconds without typing, before a question takes the prompt
+#define NET_TIME	0.5	// seconds between two measurements of the speed
+#define STALL_TIME	5	// seconds without a byte, in the middle of a reply
 #define COST_TIME	5.0	// seconds between asking what it costs
 #define QUIT_TIME	10	// seconds that noeta gets to stop by itself
 
@@ -54,6 +56,13 @@ typedef struct ask_s {
 	json_t *answers;
 	int printed;
 } ask_t;
+
+/* a tool that is running */
+typedef struct tool_s {
+	struct tool_s *next;
+	char *id, *name;
+	double since;
+} tool_t;
 
 /* a prompt that the model did not read yet */
 typedef struct waiting_s {
@@ -84,6 +93,9 @@ static struct {
 	int log_warned;
 	char *session, *mode, *model, *new_model;
 	waiting_t *waiting;
+	tool_t *tools;
+	int net_active;		// requests
+	double net_since, in, out;	// kB/s
 	ask_t *asks;
 } st;
 
@@ -158,6 +170,39 @@ static void ask_cost(char why) {
 		st.cost_since = now();
 	}
 	send_control(why, json_pack("{ss}", "subtype", "get_session_cost"));
+}
+
+/* tools on this computer */
+
+static void tool_start(const char *id, const char *name) {
+	tool_t *t = ecalloc(1, sizeof(*t)), **tp;
+
+	t->id = estrdup(id);
+	t->name = estrdup(name);
+	t->since = now();
+	for (tp = &st.tools; *tp; tp = &(*tp)->next);
+	*tp = t;
+}
+
+/* NULL means all of them */
+static void tool_stop(const char *id) {
+	tool_t *t, **tp = &st.tools;
+
+	while ((t = *tp)) {
+		if (id && strcmp(t->id, id)) {
+			tp = &t->next;
+			continue;
+		}
+		*tp = t->next;
+		free(t->id);
+		free(t->name);
+		free(t);
+	}
+}
+
+/* waiting for permission is not running */
+static void tool_restart(const char *id) {
+	for (tool_t *t = st.tools; t; t = t->next) if (!strcmp(t->id, id)) t->since = now();
 }
 
 static void set_busy(int busy) {
@@ -366,6 +411,7 @@ static void on_assistant(const json_t *message) {
 			ui_newline();
 		} else if (is(b, "type", "tool_use")) {
 			ui_printf(CYAN, "* %s\n", str(b, "name"));
+			if (!st.replaying) tool_start(str(b, "id"), str(b, "name"));
 			if (!is(b, "name", "AskUserQuestion"))
 				print_input(json_object_get(b, "input"), INPUT_LINES);
 		}
@@ -405,6 +451,7 @@ static void on_result(const json_t *msg) {
 					"so it is NOT in the log\n");
 	}
 	st.streamed = 0;
+	tool_stop(NULL);
 	set_busy(0);
 	// without steer.py noeta keeps a prompt until now
 	if (!st.steer) prompt_taken(NULL);
@@ -545,6 +592,7 @@ static void ask_answer(json_t *response) {
 	engine_send(json_pack("{ss,s{ss,ss,so}}", "type", "control_response",
 			"response", "subtype", "success", "request_id",
 			str(a->msg, "request_id"), "response", response));
+	tool_restart(str(ask_request(a), "tool_use_id"));
 	st.asks = a->next;
 	st.asking = 0;
 	json_decref(a->msg);
@@ -710,7 +758,10 @@ static void on_message(const char *line, size_t len) {
 		json_t *b;
 		size_t i;
 		json_array_foreach(json_object_get(json_object_get(msg, "message"), "content"), i, b)
-			if (is(b, "type", "tool_result")) print_tool_result(b);
+			if (is(b, "type", "tool_result")) {
+				tool_stop(str(b, "tool_use_id"));
+				print_tool_result(b);
+			}
 	} else if (is(msg, "type", "result")) on_result(msg);
 	else if (is(msg, "type", "system")) on_system(msg);
 	else if (is(msg, "type", "control_request")) on_control_request(msg);
@@ -809,9 +860,42 @@ static void print_tokens(buf_t *b, long long n) {
 	else buf_printf(b, "%.1fM", n/1000000.0);
 }
 
+/* what we are waiting for: the model, or something on this computer */
+static void print_activity(buf_t *b, const net_t *net) {
+	static const char *states[] = { "", "connecting", "sending", "waiting", "receiving" };
+
+	if (st.tools) {
+		int more = -1;
+		for (tool_t *t = st.tools; t; t = t->next) more++;
+		buf_printf(b, " running %s", st.tools->name);
+		if (more) buf_printf(b, " and %d more", more);
+		buf_printf(b, " %.0f s |", now() - st.tools->since);
+	}
+	if (!net->active) {
+		if (net->failed) buf_printf(b, " request failed%s |", st.busy?", trying again":"");
+		return;
+	}
+	// not at every byte, nobody can read that
+	if (now() - st.net_since >= NET_TIME) {
+		st.net_since = now();
+		st.in = net->in/1000;
+		st.out = net->out/1000;
+	}
+	if (net->state == NET_RECEIVING && net->silence >= STALL_TIME) buf_printf(b, " STALLED");
+	else buf_printf(b, " %s", states[net->state]);
+	if (net->silence >= 1 && (net->state != NET_RECEIVING || net->silence >= STALL_TIME))
+		buf_printf(b, " %.0f s", net->silence);
+	if (net->active > 1) buf_printf(b, " (%d requests)", net->active);
+	buf_printf(b, " in %.1f out %.1f kB/s |", st.in, st.out);
+}
+
 static void show_status(void) {
 	buf_t b = { 0 };
+	int narrow = ui_width() < 100;
+	net_t net;
 
+	proxy_net(&net);
+	st.net_active = net.active;
 	if (st.quitting) buf_printf(&b, " stopping noeta ");
 	else if (!st.session) buf_printf(&b, " starting noeta ");
 	else if (st.replaying) buf_printf(&b, " reading the history ");
@@ -819,16 +903,19 @@ static void show_status(void) {
 		if (st.asks && !st.asking)
 			buf_printf(&b, " noeta has a question, first send or clear your line |");
 		else if (st.asks) buf_printf(&b, " noeta has a question |");
+		else if (st.busy && narrow && !st.interrupted && (st.tools || net.active));
 		else if (st.busy) buf_printf(&b, " %s %.0f s |", st.interrupted?"interrupting":"busy",
 				now() - st.busy_since);
 		else buf_printf(&b, " ready |");
+		print_activity(&b, &net);
 		buf_printf(&b, " %s | context ", st.model);
-		print_tokens(&b, st.context);
-		if (st.window) {
+		if (!narrow || !st.window) print_tokens(&b, st.context);
+		if (!narrow && st.window) {
 			buf_printf(&b, "/");
 			print_tokens(&b, st.window);
-			buf_printf(&b, " %.0f%%", 100.0*st.context/st.window);
+			buf_printf(&b, " ");
 		}
+		if (st.window) buf_printf(&b, "%.0f%%", 100.0*st.context/st.window);
 		buf_printf(&b, " | $%.4f | %s ", st.cost, st.mode);
 	}
 	ui_status(b.data);
@@ -874,7 +961,7 @@ static void loop(void) {
 		}
 		w[n].fd = STDIN_FILENO;
 		w[tty = n++].events = CURL_WAIT_POLLIN;
-		proxy_poll(w, n, st.asks?250:(st.busy || st.quitting)?1000:60000);
+		proxy_poll(w, n, st.asks?250:(st.busy || st.quitting || st.net_active)?1000:60000);
 		check_proxy();
 
 		if (w[0].revents) read_signals();
@@ -1132,6 +1219,7 @@ int main(int argc, char **argv) {
 		json_decref(a->answers);
 		free(a);
 	}
+	tool_stop(NULL);
 	while (st.waiting) {
 		waiting_t *w = st.waiting;
 		st.waiting = w->next;

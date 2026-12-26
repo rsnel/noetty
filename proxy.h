@@ -37,6 +37,19 @@ unsigned long proxy_requests(void);
 /* NULL, or why the log is incomplete */
 const char *proxy_log_error(void);
 
+typedef enum net_state_e { NET_IDLE, NET_CONNECTING, NET_SENDING, NET_WAITING,
+	NET_RECEIVING } net_state_t;
+
+typedef struct net_s {
+	int active;		// number of requests that are not finished
+	net_state_t state;	// of the newest one
+	double silence;		// seconds since something happened there
+	double in, out;		// bytes per second, all requests together
+	int failed;		// the last request that ended did not succeed
+} net_t;
+
+void proxy_net(net_t*);
+
 /* NULL, or what went wrong with a request since the last call, to be freed
  * by the caller; noeta tries most of them again, without telling */
 char *proxy_trouble(void);

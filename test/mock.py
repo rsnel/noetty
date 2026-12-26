@@ -16,6 +16,7 @@ class H(BaseHTTPRequestHandler):
         new=msgs[max([i for i,m in enumerate(msgs) if m['role']=='assistant'],default=-1)+1:]
         tr=any(isinstance(m.get('content'),list) and any(b.get('type')=='tool_result' for b in m['content']) for m in new)
         txt=json.dumps(msgs[max([i for i,m in enumerate(msgs) if m["role"]=="assistant"],default=-1)+1:])
+        if "LATE" in txt: time.sleep(3)
         s.send_response(200); s.send_header("Content-Type","text/event-stream"); s.send_header("Transfer-Encoding","chunked"); s.end_headers()
         def ev(d):
             b=("event: %s\ndata: %s\n\n"%(d["type"],json.dumps(d))).encode(); s.wfile.write(b"%x\r\n%s\r\n"%(len(b),b)); s.wfile.flush()
@@ -40,6 +41,11 @@ class H(BaseHTTPRequestHandler):
             elif "DROP" in txt and not dropped: dropped.append(1); text(["partial"]); s.close_connection=True; s.connection.close(); return
             elif "MARKDOWN" in txt:
                 md=open(__file__.replace("mock.py","md.txt")).read(); text([md[i:i+3] for i in range(0,len(md),3)],0.001)
+            elif "STALL" in txt:
+                ev({"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}})
+                for w in ["before ","after"]:
+                    ev({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":w}}); time.sleep(7 if w=="before " else 0)
+                ev({"type":"content_block_stop","index":0})
             elif "BIG" in txt: text(["line %d of a long answer\n"%i for i in range(3000)])
             else: text(["Hello ","from \x1b]52;c;ZXZpbA==\x07","the mock."])
             ev({"type":"message_delta","delta":{"stop_reason":stop,"stop_sequence":None},"usage":{"output_tokens":5}}); ev({"type":"message_stop"}); s.wfile.write(b"0\r\n\r\n")

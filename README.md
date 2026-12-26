@@ -48,6 +48,21 @@ conversation, so long sessions give large files, and nothing deletes them.
   does not know which rule that is.
 - `screen` and the Linux console may not keep the output in their scrollback.
 
+## Status line
+
+    busy 14 s | receiving in 2.1 out 0.0 kB/s | MODEL | context 12.3k/128k 10% | $0.0123 | auto
+
+- `connecting`, `sending`, `waiting` (for the first byte of the reply) and
+  `receiving` are about the request to the model; `waiting 8 s` means that
+  nothing happened for 8 seconds
+- `STALLED 8 s`: a reply stopped halfway, for 5 seconds or more
+- `request failed, trying again`: the reason is in the output above it
+- `running Bash 12 s`: noeta waits for a tool on this computer
+- only `busy`: noeta itself is working, or waits before it tries again
+
+The speed is the average of the last 3 seconds. Below 100 columns the line is
+shorter.
+
 ## Markdown
 
 Headings, emphasis, lists, quotes, links, code, diffs and tables are shown with
