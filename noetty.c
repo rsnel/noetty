@@ -26,7 +26,9 @@
 #include <sys/wait.h>
 #include <jansson.h>
 #include "verbose.h"
+#include "args.h"
 #include "buf.h"
+#include "mcp.h"
 #include "md.h"
 #include "proxy.h"
 #include "sessions.h"
@@ -43,6 +45,8 @@ extern const size_t steer_py_len;
 
 #define RESULT_LINES	10	// of the output of a tool, the log has all of it
 #define INPUT_LINES	20	// of each argument of a tool
+#define TITLE_WIDTH	60	// of a command, if we have to tell which one it is
+#define MAX_OUTPUT	(4<<20)	// bytes to remember of a command that is running
 #define ASK_GUARD	0.4	// seconds, a quicker answer was meant for something else
 #define ASK_SILENCE	1.0	// seconds without typing, before a question takes the prompt
 #define NET_TIME	0.5	// seconds between two measurements of the speed
@@ -65,9 +69,20 @@ typedef struct ask_s {
 /* a tool that is running */
 typedef struct tool_s {
 	struct tool_s *next;
-	char *id, *name;
+	char *id, *name, *title;
 	double since;
+	buf_t output;		// until now, pos is where we stopped printing
+	int missing;		// output is not everything
 } tool_t;
+
+/* a call that is, or was, shown while the model writes it */
+typedef struct live_s {
+	struct live_s *next;
+	char *name;
+	long long index;
+	buf_t args;		// until now
+	int ended, complete;
+} live_t;
 
 /* a prompt that the model did not read yet */
 typedef struct waiting_s {
@@ -90,6 +105,10 @@ static struct {
 	int asking;		// the prompt is for the first ask
 	int replaying;		// the history of a continued session arrives
 	double replay_at;	// time of the last old prompt
+	int full;		// show everything of a tool, while it happens
+	live_t *live;		// of this reply, the last one first
+	char *last_call;	// the id of the call that was printed last
+	json_t *last_input;	// what we printed of that call, if it was everything
 	int steer;		// noeta tells us when a prompt is read (steer.py)
 	double busy_since, quit_since, ask_since, key_since, cost_since;
 	long long context, window;	// tokens
@@ -109,7 +128,7 @@ static int sigpipe[2];
 
 /* the commands that do not go to noeta */
 static const char *own[] = { "/help", "/quit", "/exit", "/mode", "/model",
-	"/context", "/cost", "/log", "/raw" };
+	"/context", "/cost", "/log", "/raw", "/full" };
 
 static double now(void) {
 	struct timespec ts;
@@ -180,11 +199,22 @@ static void ask_cost(char why) {
 
 /* tools on this computer */
 
-static void tool_start(const char *id, const char *name) {
+/* the argument that tells the most, on one line */
+static char *call_title(const json_t *input) {
+	static const char *keys[] = { "command", "file_path", "path", "pattern", "description", NULL };
+
+	for (const char **k = keys; *k; k++)
+		if (*str(input, *k)) return ui_one_line(str(input, *k), TITLE_WIDTH);
+
+	return estrdup("");
+}
+
+static void tool_start(const char *id, const char *name, const json_t *input) {
 	tool_t *t = ecalloc(1, sizeof(*t)), **tp;
 
 	t->id = estrdup(id);
 	t->name = estrdup(name);
+	t->title = call_title(input);
 	t->since = now();
 	for (tp = &st.tools; *tp; tp = &(*tp)->next);
 	*tp = t;
@@ -202,13 +232,25 @@ static void tool_stop(const char *id) {
 		*tp = t->next;
 		free(t->id);
 		free(t->name);
+		free(t->title);
+		buf_free(&t->output);
 		free(t);
 	}
 }
 
+static tool_t *tool_find(const char *id) {
+	tool_t *t = st.tools;
+
+	while (t && strcmp(t->id, id)) t = t->next;
+
+	return t;
+}
+
 /* waiting for permission is not running */
 static void tool_restart(const char *id) {
-	for (tool_t *t = st.tools; t; t = t->next) if (!strcmp(t->id, id)) t->since = now();
+	tool_t *t = tool_find(id);
+
+	if (t) t->since = now();
 }
 
 static void set_busy(int busy) {
@@ -259,6 +301,25 @@ static void engine_start(char **argv) {
 	fcntl(engine.in, F_SETFL, O_NONBLOCK);
 }
 
+/* the arguments of a tool, while the model writes them */
+
+static void live_free(void) {
+	while (st.live) {
+		live_t *l = st.live;
+		st.live = l->next;
+		free(l->name);
+		buf_free(&l->args);
+		free(l);
+	}
+}
+
+/* the last one can still be busy */
+static void live_end(void) {
+	if (!st.live || st.live->ended || !st.live->args.len) return;
+	st.live->ended = 1;
+	st.live->complete = args_end();
+}
+
 /* prompts of the user */
 
 static void show_waiting(void) {
@@ -285,6 +346,8 @@ static void prompt_taken(const char *uuid) {
 	for (wp = &st.waiting; (w = *wp); wp = &w->next) if (!uuid || !strcmp(w->uuid, uuid)) break;
 	if (!w) return;
 	*wp = w->next;
+	live_end();
+	live_free();
 	show_prompt_text(w->text);
 	st.streamed = 0;	// an interrupted reply does not come back
 	free(w->text);
@@ -341,8 +404,7 @@ static void print_input(const json_t *input, int max) {
 	json_object_foreach((json_t*)input, key, v) {
 		char *dump = json_is_string(v)?NULL:json_dumps(v, JSON_ENCODE_ANY|JSON_INDENT(2));
 		const char *s = dump?dump:json_string_value(v);
-		style_t style = !strcmp(key, "old_string")?RED:
-			!strcmp(key, "new_string")?GREEN:PLAIN;
+		style_t style = args_style(key);
 		if (!s) s = "";
 		if (strchr(s, '\n')) {
 			ui_printf(DIM, "  %s:\n", key);
@@ -355,26 +417,97 @@ static void print_input(const json_t *input, int max) {
 	}
 }
 
-static void print_tool_result(const json_t *block) {
-	json_t *content = json_object_get(block, "content"), *b;
-	style_t style = json_is_true(json_object_get(block, "is_error"))?RED:DIM;
-	size_t i;
-
-	if (json_is_string(content)) {
-		print_block(style, json_string_value(content), RESULT_LINES, "  | ");
-		return;
-	}
-	json_array_foreach(content, i, b) {
-		if (is(b, "type", "text")) print_block(style, str(b, "text"), RESULT_LINES, "  | ");
-		else ui_printf(DIM, "  | (%s)\n", str(b, "type"));
-	}
-}
-
 static void begin_section(section_t section) {
 	if (section == st.section) return;
 	md_end();
 	ui_empty_line();
 	st.section = section;
+}
+
+/* something of this call is printed now, input is what we show of it */
+static void set_last_call(const char *id, json_t *input) {
+	set_str(&st.last_call, id);
+	json_decref(st.last_input);
+	st.last_input = json_incref(input);
+}
+
+/* before the output of a tool: tell which one it is, if that is not clear */
+static void begin_output(const char *id, const tool_t *t) {
+	begin_section(TOOLS);
+	ui_newline();
+	if (!st.full || !t || (st.last_call && !strcmp(st.last_call, id))) return;
+	ui_printf(CYAN, "* %s ", t->name);
+	ui_printf(PLAIN, "%s\n", t->title);
+	set_last_call(id, NULL);
+}
+
+/* What is left to print of a result, if a part of it was shown before, or NULL
+ * if it is something else than what we have shown */
+static const char *rest_of_result(const tool_t *t, const char *s) {
+	const char *shown = t->output.data;
+	size_t len = t->output.pos;
+
+	while (len && *shown == '\n') {
+		shown++;
+		len--;
+	}
+	while (len && shown[len-1] == '\n') len--;
+	s += strspn(s, "\n");
+	if (t->missing || strncmp(s, shown, len) || (s[len] && s[len] != '\n')) return NULL;
+	s += len;
+
+	return *s?s + 1:s;
+}
+
+static void print_text_result(style_t style, const char *s, const tool_t *t) {
+	const char *rest;
+
+	if (t && t->output.pos) {
+		if ((rest = rest_of_result(t, s))) s = rest;
+		else ui_printf(DIM, "  this is what the model gets:\n");
+	}
+	print_block(style, s, st.full && !st.replaying?0:RESULT_LINES, "  | ");
+}
+
+static void print_tool_result(const json_t *block) {
+	json_t *content = json_object_get(block, "content"), *b;
+	style_t style = json_is_true(json_object_get(block, "is_error"))?RED:DIM;
+	tool_t *t = tool_find(str(block, "tool_use_id"));
+	size_t i;
+
+	begin_output(str(block, "tool_use_id"), t);
+	if (json_is_string(content)) {
+		print_text_result(style, json_string_value(content), t);
+		return;
+	}
+	json_array_foreach(content, i, b) {
+		if (is(b, "type", "text")) print_text_result(style, str(b, "text"), i?NULL:t);
+		else ui_printf(DIM, "  | (%s)\n", str(b, "type"));
+	}
+}
+
+/* new output of a command that is still running */
+static void on_output(const json_t *msg) {
+	tool_t *t = tool_find(str(msg, "call"));
+	const char *s = str(msg, "text"), *end;
+
+	// if it is not shown from the start, the result has everything
+	if (!t || !st.full || t->output.len > MAX_OUTPUT) {
+		if (t) t->missing = 1;
+		return;
+	}
+	if (json_is_true(json_object_get(msg, "missing"))) {
+		if (t->output.pos < t->output.len) buf_add(&t->output, "\n", 1);
+		buf_printf(&t->output, "(some output is not shown)\n");
+		t->missing = 1;
+	}
+	buf_add(&t->output, s, strlen(s));
+	// complete lines only, there can be more than one command
+	s = t->output.data + t->output.pos;
+	if (!(end = memrchr(s, '\n', t->output.len - t->output.pos))) return;
+	begin_output(t->id, t);
+	args_indented(DIM, "  | ", s, end + 1 - s);
+	t->output.pos += end + 1 - s;
 }
 
 /* thinking or an answer, or a part of it */
@@ -385,6 +518,66 @@ static void print_reply(section_t section, const char *text) {
 	begin_section(section);
 	if (section == THINKING) ui_text(DIM, text, strlen(text));
 	else md_text(text, strlen(text));
+}
+
+/* Was this call shown completely? The id can be another one now, noeta changes
+ * it if the model used it before */
+static int live_shown(const char *name, const json_t *input) {
+	int ret = 0;
+
+	for (live_t *l = st.live; l && !ret; l = l->next) {
+		json_t *shown;
+		if (strcmp(l->name, name)) continue;
+		if (!l->args.len) ret = !json_object_size(input);
+		if (!l->complete) continue;
+		shown = json_loadb(l->args.data, l->args.len, JSON_ALLOW_NUL, NULL);
+		ret = json_equal(shown, input);
+		json_decref(shown);
+	}
+
+	return ret;
+}
+
+static void on_args(const json_t *msg) {
+	long long index = json_integer_value(json_object_get(msg, "index"));
+	const char *text = str(msg, "text");
+	live_t *l;
+
+	if (!st.busy) set_busy(1);
+	if (!st.full) return;
+	for (l = st.live; l && l->index != index; l = l->next);
+	if (!l) {
+		// it started before /full, or has no name yet
+		if (!*str(msg, "name")) return;
+		live_end();
+		l = ecalloc(1, sizeof(*l));
+		l->name = estrdup(str(msg, "name"));
+		l->index = index;
+		l->next = st.live;
+		st.live = l;
+		// this one is a question, that is shown in its own way
+		if (is(msg, "name", "AskUserQuestion")) return;
+		begin_section(TOOLS);
+		ui_newline();
+		ui_printf(CYAN, "* %s\n", str(msg, "name"));
+		set_last_call("", NULL);
+		args_start();
+	}
+	// two at the same time would be a mess, then the first is shown when it is ready
+	if (l != st.live || l->ended || !*text || is(msg, "name", "AskUserQuestion")) return;
+	buf_add(&l->args, text, strlen(text));
+	args_text(text, strlen(text));
+}
+
+/* noeta asks the same again */
+static void on_cut(void) {
+	if (!st.live && !st.streamed) return;
+	live_end();
+	live_free();
+	md_end();
+	ui_newline();
+	ui_printf(DIM, "(the reply was cut short, trying again)\n");
+	st.streamed = 0;
 }
 
 static void on_stream_event(const json_t *ev) {
@@ -402,6 +595,7 @@ static void on_stream_event(const json_t *ev) {
 		st.streamed = 0;
 	} else if (!strcmp(type, "content_block_delta")) {
 		const char *text = str(delta, "text"), *thinking = str(delta, "thinking");
+		live_end();
 		print_reply(THINKING, thinking);
 		print_reply(ANSWER, text);
 		if (*text) st.streamed = 1;
@@ -412,9 +606,11 @@ static void on_stream_event(const json_t *ev) {
 }
 
 static void on_assistant(const json_t *message) {
-	json_t *b, *usage;
+	json_t *b, *usage, *last = NULL;
+	int max = st.full && !st.replaying?0:INPUT_LINES;
 	size_t i;
 
+	live_end();
 	md_end();
 	ui_newline();
 	json_array_foreach(json_object_get(message, "content"), i, b) {
@@ -428,13 +624,20 @@ static void on_assistant(const json_t *message) {
 			md_end();
 			ui_newline();
 		} else if (is(b, "type", "tool_use")) {
-			begin_section(TOOLS);
-			ui_printf(CYAN, "* %s\n", str(b, "name"));
-			if (!st.replaying) tool_start(str(b, "id"), str(b, "name"));
-			if (!is(b, "name", "AskUserQuestion"))
-				print_input(json_object_get(b, "input"), INPUT_LINES);
+			json_t *input = json_object_get(b, "input");
+			if (!st.replaying) tool_start(str(b, "id"), str(b, "name"), input);
+			if (!live_shown(str(b, "name"), input)) {
+				begin_section(TOOLS);
+				ui_newline();
+				ui_printf(CYAN, "* %s\n", str(b, "name"));
+				if (!is(b, "name", "AskUserQuestion")) print_input(input, max);
+			}
+			last = b;
 		}
 	}
+	// then a question about it does not have to show it again
+	if (last) set_last_call(str(last, "id"), max?NULL:json_object_get(last, "input"));
+	live_free();
 	st.streamed = 0;
 	if (st.replaying) return;
 	usage = json_object_get(message, "usage");
@@ -450,6 +653,8 @@ static void on_result(const json_t *msg) {
 	long turns = json_integer_value(json_object_get(msg, "num_turns"));
 	size_t i;
 
+	live_end();
+	live_free();
 	md_end();
 	ui_newline();
 	json_array_foreach(json_object_get(msg, "errors"), i, e)
@@ -530,6 +735,9 @@ static void on_system(const json_t *msg) {
 		if (*str(msg, "permissionMode") && !st.replaying) set_str(&st.mode, str(msg, "permissionMode"));
 	} else if (!strcmp(type, "local_command_output") || !strcmp(type, "informational"))
 		print_block(PLAIN, str(msg, "content"), 0, "");
+	else if (!strcmp(type, "noetty_args")) on_args(msg);
+	else if (!strcmp(type, "noetty_output")) on_output(msg);
+	else if (!strcmp(type, "noetty_cut")) on_cut();
 	else if (!strcmp(type, "noetty_taken")) prompt_taken(str(msg, "prompt"));
 	else if (!strcmp(type, "noetty_prompt")) {
 		show_prompt_text(str(msg, "content"));
@@ -643,7 +851,10 @@ static void ask_print(ask_t *a) {
 	} else {
 		// everything, nobody should approve what he can not see
 		ui_printf(BOLD, "%s\n", *str(r, "title")?str(r, "title"):str(r, "tool_name"));
-		print_input(json_object_get(r, "input"), 0);
+		if (st.last_input && !strcmp(st.last_call, str(r, "tool_use_id")) &&
+				json_equal(st.last_input, json_object_get(r, "input")))
+			ui_printf(DIM, "  (as shown above)\n");
+		else print_input(json_object_get(r, "input"), 0);
 		if (*str(r, "decision_reason")) ui_printf(PLAIN, "%s\n", str(r, "decision_reason"));
 	}
 	a->printed = 1;
@@ -711,6 +922,7 @@ static void help(void) {
 		"/cost          what this session cost\n"
 		"/log           where the log is\n"
 		"/raw           show the markdown of the model as it is, or not\n"
+		"/full          show everything of a tool while it happens, or a summary\n"
 		"/quit          or ctrl-d\n"
 		"Other commands go to noeta, the tab key completes them (and filenames).\n"
 		"You can send a prompt while the model is busy, it reads that when it is ready\n"
@@ -740,6 +952,10 @@ static void user_line(const char *line) {
 	else if (command(line, "/raw")) {
 		md_raw = !md_raw;
 		ui_printf(PLAIN, "markdown is shown %s\n", md_raw?"as it is":"with colors");
+	} else if (command(line, "/full")) {
+		st.full = !st.full;
+		ui_printf(PLAIN, "tools are shown %s\n", st.full?"completely, while they work":
+				"when they are ready, long texts are cut off");
 	} else if (command(line, "/cost")) ask_cost('u');
 	else if (command(line, "/context")) ask_context('u');
 	else if ((arg = command(line, "/mode"))) {
@@ -782,9 +998,8 @@ static void on_message(const char *line, size_t len) {
 		size_t i;
 		json_array_foreach(json_object_get(json_object_get(msg, "message"), "content"), i, b)
 			if (is(b, "type", "tool_result")) {
-				tool_stop(str(b, "tool_use_id"));
-				begin_section(TOOLS);
 				print_tool_result(b);
+				tool_stop(str(b, "tool_use_id"));
 			}
 	} else if (is(msg, "type", "result")) on_result(msg);
 	else if (is(msg, "type", "system")) on_system(msg);
@@ -1216,11 +1431,13 @@ static void make_dirs(const char *path) {
 }
 
 static void usage(void) {
-	printf("usage: %s [-n NOETA] [-L LOGDIR] [-R] [-N] [options of noeta]\n"
+	printf("usage: %s [-n NOETA] [-L LOGDIR] [-F] [-M] [-R] [-N] [options of noeta]\n"
 		"       %s [-L LOGDIR] -l\n"
 		"       %s -C LOG\n\n"
 		"  -n NOETA   the noeta program (default: noeta)\n"
 		"  -L LOGDIR  where the logs go (default: ~/.local/state/noetty)\n"
+		"  -F         show everything of a tool, while it happens (/full)\n"
+		"  -M         do not let the agent search the logs\n"
 		"  -R         log a reply as it arrived, in pieces\n"
 		"  -N         a new conversation, do not ask about earlier ones\n"
 		"  -l         list the sessions in the logs, for -r\n"
@@ -1236,9 +1453,9 @@ int main(int argc, char **argv) {
 	const char *xdg = getenv("XDG_STATE_HOME");
 	struct sigaction sa = { .sa_handler = on_signal, .sa_flags = SA_RESTART };
 	static const int sigs[] = { SIGINT, SIGTERM, SIGHUP, SIGWINCH, SIGTSTP };
-	int i, n = 0, status = 0, list = 0, fresh = 0;
+	int i, n = 0, status = 0, list = 0, fresh = 0, search = 1;
 	const char *where;
-	char **args, *resume = NULL;
+	char **args, *resume = NULL, *mcp = NULL;
 
 	verbose_init(argv[0]);
 	for (i = 1; i < argc; i++) {
@@ -1248,6 +1465,9 @@ int main(int argc, char **argv) {
 		} else if (!strcmp(argv[i], "-n") && i + 1 < argc) noeta = argv[++i];
 		else if (!strcmp(argv[i], "-L") && i + 1 < argc) logdir = argv[++i];
 		else if (!strcmp(argv[i], "-R")) proxy_raw = 1;
+		else if (!strcmp(argv[i], "-F")) st.full = 1;
+		else if (!strcmp(argv[i], "-M")) search = 0;
+		else if (!strcmp(argv[i], "--mcp") && i + 1 < argc) return mcp_serve(argv[i+1]);
 		else if (!strcmp(argv[i], "-l")) list = 1;
 		else if (!strcmp(argv[i], "-N")) fresh = 1;
 		else if (!strcmp(argv[i], "-C") && i + 1 < argc) {
@@ -1278,8 +1498,10 @@ int main(int argc, char **argv) {
 	proxy_init(upstream, logdir?logdir:state);
 	proxy_log_note("upstream", "url", upstream);
 
+	if (search) mcp = mcp_config(proxy_logfile());
+
 	// our options come last, there the last one wins
-	args = ecalloc(argc - i + 24, sizeof(*args));
+	args = ecalloc(argc - i + 28, sizeof(*args));
 	args[n++] = noeta;
 	while (i < argc) args[n++] = argv[i++];
 	if (resume) {
@@ -1294,6 +1516,12 @@ int main(int argc, char **argv) {
 	args[n++] = "--permission-prompt-tool=stdio";
 	args[n++] = "--plugin-dir";
 	args[n++] = steer;
+	if (mcp) {
+		args[n++] = "--mcp-config";
+		args[n++] = mcp;
+		args[n++] = "--allowedTools";
+		args[n++] = "mcp__noetty";
+	}
 	args[n++] = "--provider";
 	args[n++] = provider;
 	args[n++] = "--base-url";
@@ -1342,7 +1570,11 @@ int main(int argc, char **argv) {
 	free(state);
 	free(histfile);
 	free(steer);
+	free(mcp);
 	free(resume);
+	live_free();
+	free(st.last_call);
+	json_decref(st.last_input);
 
 	if (st.not_ours) FATAL("%s started its own user interface instead of noeta -p. If it is a "
 			"script, it must pass on its arguments: exec noeta \"$@\"", noeta);

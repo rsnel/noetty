@@ -58,6 +58,9 @@ int ui_width(void);
 /* start at the beginning of a line */
 void ui_newline(void);
 
+/* something is printed on the current line */
+int ui_in_line(void);
+
 /* the same, and have an empty line above it */
 void ui_empty_line(void);
 

@@ -945,6 +945,10 @@ void ui_newline(void) {
 	ui.newlines = 1;
 }
 
+int ui_in_line(void) {
+	return ui.in_line;
+}
+
 void ui_empty_line(void) {
 	ui_newline();
 	if (ui.newlines < 2) output("\n", 1);

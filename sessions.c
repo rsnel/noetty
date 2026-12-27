@@ -53,7 +53,7 @@ static void session_free(session_t *s) {
 }
 
 /* logs did not always have the directory, but noeta tells it to the model */
-static char *find_cwd(const char *line) {
+char *sessions_cwd(const char *line) {
 	static const char *label = "Primary working directory: ";
 	const char *s = strstr(line, label), *end;
 
@@ -105,7 +105,7 @@ static session_t *read_log(const char *path) {
 		} else if (s->id && !strcmp(str(j, "type"), "request")) {
 			const char *prompt = first_prompt(json_object_get(j, "body"));
 			if (prompt) s->prompt = estrdup(prompt);
-			if (prompt && !s->cwd) s->cwd = find_cwd(line);
+			if (prompt && !s->cwd) s->cwd = sessions_cwd(line);
 		}
 		json_decref(j);
 	}
@@ -120,7 +120,7 @@ static session_t *read_log(const char *path) {
 	return s;
 }
 
-static int is_log(const struct dirent *d) {
+int sessions_is_log(const struct dirent *d) {
 	size_t len = strlen(d->d_name);
 
 	return len > 6 && !strcmp(d->d_name + len - 6, ".jsonl");
@@ -168,7 +168,7 @@ static void print_session(const session_t *s, int width) {
 static session_t **load_sessions(const char *logdir, int *count) {
 	struct dirent **names;
 	session_t *all = NULL, *s, *t, **list;
-	int n = scandir(logdir, &names, is_log, alphasort);
+	int n = scandir(logdir, &names, sessions_is_log, alphasort);
 
 	*count = 0;
 	if (n < 0) FATAL_errno("reading %s", logdir);
@@ -216,7 +216,7 @@ void sessions_list(const char *logdir) {
 	if (!count) printf("no sessions in %s\n", logdir);
 }
 
-static int same_dir(const char *a, const char *b) {
+int sessions_same_dir(const char *a, const char *b) {
 	struct stat s, t;
 
 	if (!strcmp(a, b)) return 1;
@@ -250,7 +250,7 @@ char *sessions_choose(const char *logdir, const char *cwd) {
 	char *id = NULL;
 
 	for (int i = count - 1; i >= 0 && n < MAX_CHOICES; i--)
-		if (list[i]->cwd && same_dir(list[i]->cwd, cwd)) here[n++] = list[i];
+		if (list[i]->cwd && sessions_same_dir(list[i]->cwd, cwd)) here[n++] = list[i];
 	if (n) {
 		printf("earlier conversations in this directory:\n");
 		for (int i = 0; i < n; i++) {

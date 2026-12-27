@@ -5,7 +5,7 @@ LDLIBS = -lcurl -ljansson -lreadline
 PREFIX ?= /usr/local
 BINDIR ?= $(PREFIX)/bin
 
-objs := noetty.o ui.o md.o proxy.o sse.o sessions.o buf.o verbose.o steer_py.o
+objs := noetty.o args.o calls.o mcp.o ui.o md.o proxy.o sse.o sessions.o buf.o verbose.o steer_py.o
 
 .PHONY: all clean install check check-resize
 
@@ -39,6 +39,7 @@ check: noetty md_test sse_test
 	python3 test/sse_test.py ./sse_test
 	./md_test test/md.txt 1 | cmp - test/md.expected
 	./md_test test/md.txt 100000 | cmp - test/md.expected
+	python3 test/mcp_test.py $(CURDIR)/noetty
 	python3 test/test.py $(CURDIR)/noetty $(NOETA)
 
 check-resize: noetty

@@ -197,6 +197,43 @@ try:
     check("unreachable model is reported", s.wait("onnect", 30) and s.wait("request failed, trying again")); s.idle(1); s.send("\x03"); s.idle(1)
     s.close()
     check("  and logged", any(r.get("error") and r["type"] == "response" for r in log()))
+
+    # -F: tools live and complete, and the search in the logs
+    def call(*calls): s.send("CALL " + json.dumps(calls) + "\r"); s.mark = len(s.txt); s.wait("]]\r\n")
+    def done(): return s.wait("The tool said") and s.wait("ready |")
+    for provider, path in ("anthropic", ""), ("openai_compat", "/v1"), ("openai_responses", "/v1/responses"):
+        print("     -F with", provider); lost = f"{tmp}/work/lost_{provider}"; text = "".join(f"line {i}\n" for i in range(40)); cmd = "for i in 1 2 3; do echo out$i; sleep 1; done; echo last"
+        s = Session("-N", "-F", "--permission-mode", "default", "--provider", provider, "--base-url", env["NOETA_BASE_URL"] + path); s.wait("ready |")
+        call(["Write", {"file_path": lost, "content": "é😀\n" + text}])
+        check("arguments are shown while they arrive", s.wait("line 20") and b"    line 39" not in s.txt)
+        ok = s.wait("(as shown above)") and s.wait("allow?"); s.idle(); s.send("y\r")
+        check("  not again when it asks, or when they are complete", ok and done() and s.output().count("    line 39\n") == 1 and "    é😀\n    line 0\n" in s.output())
+        s.send("/mode bypassPermissions\r"); s.wait("| bypass")
+        call(["Bash", {"command": cmd}])
+        check("output is shown while the command runs", s.wait("| out1") and b"out3" not in s.txt.split(b"echo out$i")[-1])
+        check("  and only once", done() and all(s.output().count(f"  | {x}\n") == 1 for x in ("out1", "out2", "out3", "last")))
+        call(["Bash", {"command": "echo a1; sleep 2; echo a2"}], ["Bash", {"command": "echo b1; sleep 3; echo b2"}]); done()
+        check("two commands at the same time", "* Bash echo b1; sleep 3; echo b2\n  | b1\n" in s.output())
+        call(["Edit", {"file_path": lost, "old_string": "line 7\n", "new_string": "SEVEN\n"}]); done()
+        call(["Bash", {"command": "rm " + lost}]); done()
+        call(["ToolSearch", {"query": "select:mcp__noetty__recover_file,mcp__noetty__search_calls", "max_results": 5}]); done()
+        call(["mcp__noetty__search_calls", {"text": "seven"}]); check("search in the log", s.wait("new_string: SEVEN") and done())
+        s.send("/mode default\r"); s.wait("| default")
+        call(["mcp__noetty__recover_file", {"path": lost}]); ok = done()
+        found = re.findall(r"  \| (/\S+/recovered/\S+)", s.output())
+        check("recover a file, without a question", ok and found and open(found[0]).read() == "é😀\n" + text.replace("line 7\n", "SEVEN\n") and not os.path.exists(lost))
+        s.send("/full\r"); s.wait("when they are ready"); call(["mcp__noetty__search_calls", {"text": "line 1"}]); done(); call(["Bash", {"command": "seq 100 130"}])
+        check("/full", s.wait("... 21 more lines") and done())
+        s.close(); sid = re.search(r"-r (\w+)", s.output())[1]
+    s = Session("-F", "-r", sid); s.wait("-- continued"); check("history is short with -F", "more lines" in s.output()); s.close()
+    s = Session("-N", "-M"); s.wait("ready |"); s.send("hello\r"); s.wait("the mock."); s.wait("ready |"); s.close()
+    check("-M", "mcp__noetty__" not in json.dumps(log()) and "All earlier work" not in json.dumps(log()))
+    s = Session("-N", "-F"); s.wait("ready |"); call(["Bash", {"command": "echo CUTCALL"}])
+    check("a call that was cut short", s.wait("trying again)") and done() and s.output().count("  command: echo CUTCALL\n") == 2 and s.output().count("  | CUTCALL\n") == 1); s.close()
+    # nothing of ours is needed to go on with the session
+    p = subprocess.run([noeta, "-p", "hello", "-r", sid], env={**env, "NOETA_PROVIDER": "anthropic"}, cwd=tmp + "/work", capture_output=True, text=True)
+    check("noeta can go on without noetty", p.returncode == 0 and "the mock." in p.stdout)
+
     script = tmp + "/noeta-script"
     open(script, "w").write("#!/bin/sh\nprintf '\\033[?1049h\\033[1;1Hstart screen\\n' >&2\nsleep 30\n"); os.chmod(script, 0o755)
     s = Session("-N", "-n", script)

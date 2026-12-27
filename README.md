@@ -49,6 +49,44 @@ conversation, so long sessions give large files, and nothing deletes them.
 `noetty -C OLDLOG > NEWLOG` puts the pieces together in a log from before
 noetty did this itself, or one that was made with `-R`.
 
+## Showing everything of a tool
+
+Normally a tool call appears when the model has finished writing it, and long
+texts are cut off. With `-F` (before the options of noeta) or `/full`:
+
+- the arguments appear while the model writes them, a new file grows line by line
+- the output of a command appears while it runs, every half second, in whole
+  lines. If two commands run at the same time, there is a title above the output
+  when it changes.
+- nothing is cut off. A question about a call does not repeat what is just above
+  it. If a command printed too much to follow, or the model gets something else
+  than what was shown (noeta shortens long output), the result comes after it.
+
+Calls of sub-agents are not shown, and the history of a continued session keeps
+the short form. This also depends on the plugin (`steer.py`).
+
+## Getting lost work back
+
+The agent can search the logs. If it deleted a file, or lost an edit, just ask it
+to get that back. noetty gives noeta an MCP server for this (itself, started as
+`noetty --mcp LOG`) with these tools:
+
+- `list_files`: the files that it wrote, edited or read, and which are gone
+- `search_calls`: text in what tools were asked and what they answered
+- `show_call`: one call, completely
+- `recover_file`: puts a file together from the last complete `Write` or `Read`
+  and the edits after that, as it was at the end or after a given call
+
+The recovered file goes to `recovered/` next to the logs, the file itself is not
+touched. So these tools do not ask for permission, putting the file back does (if
+your permission mode asks). `recover_file` tells when an edit does not fit. It can't
+know what a command (`sed -i`) or you changed, unless the agent read the file after
+that; and a file that was made by a command can only be found with `search_calls`.
+
+The agent only sees logs of sessions in the same directory. If you use another
+provider than before, that one can get to see what is in the older logs. With
+`-M` the agent does not get these tools.
+
 ## Limits
 
 - Only the provider set at the top level is logged. If you switch to a model of

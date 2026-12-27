@@ -27,4 +27,13 @@ void sessions_list(const char *logdir);
  * continue. Returns its id, or NULL for a new one. For use before ui_init() */
 char *sessions_choose(const char *logdir, const char *cwd);
 
+/* the directory in a request, for old logs that do not tell it, or NULL */
+char *sessions_cwd(const char *line);
+
+int sessions_same_dir(const char*, const char*);
+
+/* for scandir() */
+struct dirent;
+int sessions_is_log(const struct dirent*);
+
 #endif /* NOETTY_SESSIONS_H */
