@@ -57,7 +57,11 @@ def _patch():
 
     async def new_init(self):
         self._noetty_replayed = asyncio.Event()
-        return {**await init(self), "noetty_steer": True,
+        message = await init(self)
+        if self.options.resume:
+            # a session stays in its directory, wherever it is continued
+            message["cwd"] = await self._recorded_cwd() or message.get("cwd")
+        return {**message, "noetty_steer": True,
                 "noetty_replay": bool(self.options.resume)}
 
     async def history(self, through):

@@ -48,6 +48,10 @@ void ui_printf(style_t, const char*, ...) __attribute__((format(printf, 2, 3)));
 /* the number of columns that ui_text() uses for one line of text */
 int ui_text_width(const char*, size_t);
 
+/* text without control characters or newlines, at most width columns, to be
+ * freed by the caller; works without ui_init() */
+char *ui_one_line(const char *text, int width);
+
 /* the width of the screen */
 int ui_width(void);
 

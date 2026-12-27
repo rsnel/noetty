@@ -200,6 +200,14 @@ void proxy_log_note(const char *type, const char *key, const char *value) {
 	log_line(j, NULL, 0);
 }
 
+void proxy_log_session(const char *id, const char *cwd) {
+	json_t *j = log_new("session");
+
+	json_object_set_new(j, "session_id", json_text(id, strlen(id)));
+	json_object_set_new(j, "cwd", json_text(cwd, strlen(cwd)));
+	log_line(j, NULL, 0);
+}
+
 static int is_secret(const char *name) {
 	static const char *words[] = { "auth", "key", "token", "secret", "cookie", NULL };
 

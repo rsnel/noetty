@@ -60,6 +60,8 @@ char *proxy_trouble(void);
 /* add a line to the log that is not a request or a response */
 void proxy_log_note(const char *type, const char *key, const char *value);
 
+void proxy_log_session(const char *id, const char *cwd);
+
 /* wait for activity on the n fds in fds or for at most timeout ms, and
  * do the work of the proxy */
 void proxy_poll(struct curl_waitfd *fds, unsigned int n, int timeout);

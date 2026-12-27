@@ -5,7 +5,7 @@ LDLIBS = -lcurl -ljansson -lreadline
 PREFIX ?= /usr/local
 BINDIR ?= $(PREFIX)/bin
 
-objs := noetty.o ui.o md.o proxy.o sse.o buf.o verbose.o steer_py.o
+objs := noetty.o ui.o md.o proxy.o sse.o sessions.o buf.o verbose.o steer_py.o
 
 .PHONY: all clean install check check-resize
 

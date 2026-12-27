@@ -18,11 +18,11 @@ env.update(HOME=tmp + "/home", TERM="xterm-256color", NOETA_API_KEY=KEY,
 failed = 0
 
 class Session:
-    def __init__(self, *args, **extra):
+    def __init__(self, *args, cwd="/work", **extra):
         self.out = self.txt = self.rest = b""   # txt: without escape sequences
         self.pid, self.fd = pty.fork()
         if not self.pid:
-            os.chdir(tmp + "/work")
+            os.chdir(tmp + cwd)
             os.execvpe(noetty[0], [*noetty, "-n", noeta, *args], {**env, **extra})
         fcntl.ioctl(self.fd, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 100, 0, 0))
         self.mark = 0
@@ -173,6 +173,11 @@ try:
     s.wait("ready |"); s.send("hello\r")
     check("continue a session", s.wait("the mock.") and any("first line" in json.dumps(r["body"]) for r in log() if r["type"] == "request"))
     s.wait("ready |"); s.close()
+    os.makedirs(tmp + "/other")
+    listed = subprocess.run([*noetty, "-l"], env=env, capture_output=True, text=True).stdout.splitlines()
+    check("list of sessions", len(listed) == 1 and re.fullmatch(r"\d{4}-\d\d-\d\d \d\d:\d\d  " + sid + "  " + re.escape(tmp) + "/work +hello", listed[0]))
+    s = Session("-r", sid, cwd="/other"); s.wait("ready |")
+    check("a session stays in its directory", b"in " + tmp.encode() + b"/work" in s.txt); s.close()
     s = Session(NOETA_BASE_URL="http://127.0.0.1:1"); s.wait("ready |"); s.send("hello\r"); 
     check("unreachable model is reported", s.wait("onnect", 30) and s.wait("request failed, trying again")); s.idle(1); s.send("\x03"); s.idle(1)
     s.close()

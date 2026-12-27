@@ -964,6 +964,27 @@ int ui_text_width(const char *s, size_t len) {
 	return sum;
 }
 
+char *ui_one_line(const char *s, int width) {
+	const char *end = s + strlen(s);
+	buf_t b = { 0 };
+	int w, sum = 0;
+	char out[16];
+
+	setlocale(LC_CTYPE, "");
+	buf_add(&b, "", 0);
+	while (s < end) {
+		if (strchr(" \t\r\n", *s)) {
+			s += strspn(s, " \t\r\n");
+			strcpy(out, " ");
+			w = 1;
+		} else s += printable(s, end, out, &w);
+		if ((sum += w) > width) break;
+		buf_add(&b, out, strlen(out));
+	}
+
+	return b.data;
+}
+
 int ui_width(void) {
 	return ui.width;
 }
