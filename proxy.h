@@ -26,6 +26,9 @@
  * request and response in a new file in logdir */
 void proxy_init(const char *upstream, const char *logdir);
 
+/* log a reply as it arrived, in hundreds of pieces */
+extern int proxy_raw;
+
 /* the URL to give to noeta instead of upstream */
 const char *proxy_url(void);
 

@@ -30,10 +30,13 @@
 #include "verbose.h"
 #include "buf.h"
 #include "proxy.h"
+#include "sse.h"
 
 #define MAX_HEADER	65536
 #define RATE_TIME	3	// seconds, the speed is the average of this
 #define MAX_BODY	(256*1024*1024)
+
+int proxy_raw = 0;
 
 /* one connection serves one request, that keeps it simple */
 typedef struct conn_s {
@@ -223,7 +226,7 @@ static void log_request(conn_t *c, const char *method, const char *url, json_t *
 }
 
 static void log_response(conn_t *c, const char *error) {
-	json_t *j = log_new("response");
+	json_t *j = log_new("response"), *reply = NULL;
 	long status = 0;
 
 	curl_easy_getinfo(c->easy, CURLINFO_RESPONSE_CODE, &status);
@@ -232,7 +235,8 @@ static void log_response(conn_t *c, const char *error) {
 	json_object_set_new(j, "seconds", json_real(((long)(seconds_since(&c->start)*1000))/1000.0));
 	if (error) json_object_set_new(j, "error", json_string(error));
 	json_object_set(j, "headers", c->resp_headers);
-	json_object_set_new(j, "body", json_text(c->resp.data, c->resp.len));
+	if (!proxy_raw && c->resp.len) reply = sse_assemble(c->resp.data, c->resp.len);
+	json_object_set_new(j, "body", reply?reply:json_text(c->resp.data, c->resp.len));
 	log_line(j, NULL, 0);
 }
 

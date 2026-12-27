@@ -29,6 +29,7 @@
 #include "buf.h"
 #include "md.h"
 #include "proxy.h"
+#include "sse.h"
 #include "ui.h"
 
 /* steer.py */
@@ -1193,13 +1194,16 @@ static void make_dirs(const char *path) {
 }
 
 static void usage(void) {
-	printf("usage: %s [-n NOETA] [-L LOGDIR] [options of noeta]\n\n"
+	printf("usage: %s [-n NOETA] [-L LOGDIR] [-R] [options of noeta]\n"
+		"       %s -C LOG\n\n"
 		"  -n NOETA   the noeta program (default: noeta)\n"
 		"  -L LOGDIR  where the logs go (default: ~/.local/state/noetty)\n"
+		"  -R         log a reply as it arrived, in pieces\n"
+		"  -C LOG     print an old log, with the pieces put together\n"
 		"  -h         this text\n\n"
 		"Options of noeta that are useful here: -c (continue the last session in\n"
 		"this directory), -r ID (continue session ID), --model, --effort,\n"
-		"--permission-mode, --provider, --base-url, --cwd.\n", exec_name);
+		"--permission-mode, --provider, --base-url, --cwd.\n", exec_name, exec_name);
 }
 
 int main(int argc, char **argv) {
@@ -1217,6 +1221,11 @@ int main(int argc, char **argv) {
 			return 0;
 		} else if (!strcmp(argv[i], "-n") && i + 1 < argc) noeta = argv[++i];
 		else if (!strcmp(argv[i], "-L") && i + 1 < argc) logdir = argv[++i];
+		else if (!strcmp(argv[i], "-R")) proxy_raw = 1;
+		else if (!strcmp(argv[i], "-C") && i + 1 < argc) {
+			sse_convert_log(argv[i+1]);
+			return 0;
+		}
 		else break;
 	}
 	if (!isatty(STDIN_FILENO) || !isatty(STDOUT_FILENO))

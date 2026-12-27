@@ -29,8 +29,11 @@ and passes it on to the real URL. One file per run, mode 0600, in
 `~/.local/state/noetty`, one JSON object per line:
 
 - `request`: `n`, `method`, `url`, `headers` and `body`, exactly as noeta sent it
-- `response`: the same `n`, `status`, `seconds`, `headers`, `body` (the raw
-  event stream, as a string) and `error` if it was cut short
+- `response`: the same `n`, `status`, `seconds`, `headers`, `body` and `error` if
+  it was cut short. A reply arrives in hundreds of pieces of a few letters,
+  `body` is what they make together. If there is something in it that noetty
+  does not know, `body` is a string with everything that arrived; with `-R` it
+  always is.
 - `upstream` and `session`: the real URL and noeta's session id
 
 API keys in headers are replaced by `(hidden)`. Secrets in the conversation
@@ -39,10 +42,12 @@ conversation, so long sessions give large files, and nothing deletes them.
 
     # the system prompt, the tools
     jq 'select(.n==2 and .type=="request").body | {system, tools}' LOG
-    # only what the model said
-    jq -rj 'select(.type=="response").body | split("\n")[] |
-        select(startswith("data: {"))[6:] | fromjson |
-        .delta?.text? // .choices?[0]?.delta?.content? // empty' LOG
+    # what the model said (Anthropic style, and OpenAI style)
+    jq -r 'select(.type=="response").body.content[]?.text // empty' LOG
+    jq -r 'select(.type=="response").body.choices[]?.message.content // empty' LOG
+
+`noetty -C OLDLOG > NEWLOG` puts the pieces together in a log from before
+noetty did this itself, or one that was made with `-R`.
 
 ## Limits
 

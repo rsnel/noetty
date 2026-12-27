@@ -115,7 +115,7 @@ try:
     check("speed", re.search(rb"receiving in (0\.[1-9]|[1-9][0-9]*\.\d) out \d+\.\d kB/s", s.txt[s.mark-900:]))
     s.wait("tick20"); s.send("\x03")
     check("ctrl-c interrupts", s.wait("interrupted") and s.wait("ready |")); s.idle()
-    check("  the partial reply is logged", any(r.get("error") == "aborted" and "tick5" in r["body"] for r in log()))
+    check("  the partial reply is logged", any(r.get("error") == "aborted" and "tick5" in r["body"]["content"][0]["text"] for r in log()))
     s.send("res"); s.idle(); mark = len(s.out)
     fcntl.ioctl(s.fd, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 70, 0, 0)); s.idle(0.6)
     asked = b"\x1b[6n" in s.out[mark:]
@@ -152,6 +152,10 @@ try:
     raw = open(max(glob.glob(tmp + "/home/.local/state/noetty/*.jsonl"), key=os.path.getmtime)).read()
     bodies = [len(l[l.index(',"body":') + 8:-1].encode()) for l in raw.splitlines() if '"type":"request"' in l and '"method":"POST"' in l]
     check("the bodies are logged byte for byte (length)", bodies == [x["len"] for x in seen])
+    replies = [r["body"] for r in resp if r["n"] in [q["n"] for q in req if q["method"] == "POST"]]
+    check("replies are logged in one piece", all(isinstance(b, dict) for b in replies) and "content_block_delta" not in raw)
+    check("  with the input of tools", any(c.get("input") == {"command": "echo section", "description": "x"} for b in replies for c in b["content"]))
+    check("  and the thinking", any(c.get("thinking") == "\n\nfirst I think\n\n" for b in replies for c in b["content"]))
     check("the key reaches the model, but not the log", all(x["key"] == KEY for x in seen) and KEY not in raw)
     f = max(glob.glob(tmp + "/home/.local/state/noetty/*.jsonl"), key=os.path.getmtime)
     check("the log is private", os.stat(f).st_mode & 0o777 == 0o600)
