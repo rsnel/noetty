@@ -23,4 +23,8 @@
 /* print every session that has a log in logdir, the last one used at the end */
 void sessions_list(const char *logdir);
 
+/* If there are sessions in the directory cwd, ask the user which one to
+ * continue. Returns its id, or NULL for a new one. For use before ui_init() */
+char *sessions_choose(const char *logdir, const char *cwd);
+
 #endif /* NOETTY_SESSIONS_H */

@@ -91,6 +91,10 @@ turns the colours off.
 
 ## Continuing a session
 
+If there are earlier conversations in the directory, noetty asks which one to
+continue; just press enter for a new one. It does not ask with `-c`, `-r` or `-N`
+(always a new one).
+
 `noetty -c` goes on with the last session in this directory, `noetty -r ID` with
 any other. `noetty -l` lists them, the last one used at the end: when that was,
 the ID, the directory and the first prompt. It gets them from the logs, so

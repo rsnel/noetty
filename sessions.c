@@ -31,6 +31,7 @@
 #define MAX_LINES	50	// what we need is at the start of a log
 #define DIR_WIDTH	24	// longer ones lose their first parts
 #define DIR_NARROW	14	// below 100 columns
+#define MAX_CHOICES	9
 #define PIPE_WIDTH	200	// if we do not print to a terminal
 
 typedef struct session_s {
@@ -163,12 +164,13 @@ static void print_session(const session_t *s, int width) {
 	free(text);
 }
 
-void sessions_list(const char *logdir) {
+/* an array with all sessions, the last one used at the end */
+static session_t **load_sessions(const char *logdir, int *count) {
 	struct dirent **names;
 	session_t *all = NULL, *s, *t, **list;
-	struct winsize w;
-	int n = scandir(logdir, &names, is_log, alphasort), count = 0, width = PIPE_WIDTH;
+	int n = scandir(logdir, &names, is_log, alphasort);
 
+	*count = 0;
 	if (n < 0) FATAL_errno("reading %s", logdir);
 	// a session that was continued has more than one log
 	for (int i = 0; i < n; i++) {
@@ -181,7 +183,7 @@ void sessions_list(const char *logdir) {
 			} else {
 				s->next = all;
 				all = s;
-				count++;
+				(*count)++;
 			}
 		}
 		free(path);
@@ -189,14 +191,80 @@ void sessions_list(const char *logdir) {
 	}
 	free(names);
 
-	list = ecalloc(count + 1, sizeof(*list));
+	list = ecalloc(*count + 1, sizeof(*list));
 	for (s = all, n = 0; s; s = s->next) list[n++] = s;
-	qsort(list, count, sizeof(*list), by_time);
-	if (!ioctl(STDOUT_FILENO, TIOCGWINSZ, &w) && w.ws_col) width = w.ws_col;
+	qsort(list, *count, sizeof(*list), by_time);
+
+	return list;
+}
+
+static int screen_width(void) {
+	struct winsize w;
+
+	return (!ioctl(STDOUT_FILENO, TIOCGWINSZ, &w) && w.ws_col)?w.ws_col:PIPE_WIDTH;
+}
+
+void sessions_list(const char *logdir) {
+	int count, width = screen_width();
+	session_t **list = load_sessions(logdir, &count);
+
 	for (int i = 0; i < count; i++) {
 		print_session(list[i], width);
 		session_free(list[i]);
 	}
 	free(list);
 	if (!count) printf("no sessions in %s\n", logdir);
+}
+
+static int same_dir(const char *a, const char *b) {
+	struct stat s, t;
+
+	if (!strcmp(a, b)) return 1;
+	return !stat(a, &s) && !stat(b, &t) && s.st_dev == t.st_dev && s.st_ino == t.st_ino;
+}
+
+/* ask until there is a good answer, returns 0 for a new conversation */
+static int ask_choice(int n) {
+	char line[64], *end;
+	long choice;
+
+	while (1) {
+		if (n > 1) printf("continue 1-%d, or enter for a new conversation: ", n);
+		else printf("1 to continue, or enter for a new conversation: ");
+		fflush(stdout);
+		if (!fgets(line, sizeof(line), stdin)) {
+			// ctrl-d
+			printf("\n");
+			exit(0);
+		}
+		choice = strtol(line, &end, 10);
+		if (end == line && line[strspn(line, " \t\n")] == '\0') return 0;
+		if (end != line && end[strspn(end, " \t\n")] == '\0' && choice >= 1 && choice <= n)
+			return choice;
+	}
+}
+
+char *sessions_choose(const char *logdir, const char *cwd) {
+	int count, n = 0, width = screen_width(), choice;
+	session_t **list = load_sessions(logdir, &count), *here[MAX_CHOICES];
+	char *id = NULL;
+
+	for (int i = count - 1; i >= 0 && n < MAX_CHOICES; i--)
+		if (list[i]->cwd && same_dir(list[i]->cwd, cwd)) here[n++] = list[i];
+	if (n) {
+		printf("earlier conversations in this directory:\n");
+		for (int i = 0; i < n; i++) {
+			char date[32], *text = ui_one_line(here[i]->prompt, width > 40?width - 24:16);
+			struct tm tm;
+			localtime_r(&here[i]->used, &tm);
+			strftime(date, sizeof(date), "%Y-%m-%d %H:%M", &tm);
+			printf("  %d  %s  %s\n", i + 1, date, text);
+			free(text);
+		}
+		if ((choice = ask_choice(n))) id = estrdup(here[choice-1]->id);
+	}
+	for (int i = 0; i < count; i++) session_free(list[i]);
+	free(list);
+
+	return id;
 }

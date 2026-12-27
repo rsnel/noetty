@@ -1185,6 +1185,24 @@ static char *write_steer(const char *state) {
 	return path;
 }
 
+/* the directory where noeta will work, or NULL if the options already tell
+ * which session we want */
+static const char *choose_where(char **args) {
+	static const char *options[] = { "--continue", "--resume", "--session-id", "--fork-session",
+		"--server", NULL };
+	const char *cwd = ".";
+
+	for (char **a = args; *a; a++) {
+		if (!strcmp(*a, "-c") || !strncmp(*a, "-r", 2)) return NULL;
+		for (const char **o = options; *o; o++)
+			if (!strncmp(*a, *o, strlen(*o))) return NULL;
+		if (!strcmp(*a, "--cwd") && a[1]) cwd = a[1];
+		else if (!strncmp(*a, "--cwd=", 6)) cwd = *a + 6;
+	}
+
+	return cwd;
+}
+
 static void make_dirs(const char *path) {
 	char *copy = estrdup(path);
 
@@ -1198,12 +1216,13 @@ static void make_dirs(const char *path) {
 }
 
 static void usage(void) {
-	printf("usage: %s [-n NOETA] [-L LOGDIR] [-R] [options of noeta]\n"
+	printf("usage: %s [-n NOETA] [-L LOGDIR] [-R] [-N] [options of noeta]\n"
 		"       %s [-L LOGDIR] -l\n"
 		"       %s -C LOG\n\n"
 		"  -n NOETA   the noeta program (default: noeta)\n"
 		"  -L LOGDIR  where the logs go (default: ~/.local/state/noetty)\n"
 		"  -R         log a reply as it arrived, in pieces\n"
+		"  -N         a new conversation, do not ask about earlier ones\n"
 		"  -l         list the sessions in the logs, for -r\n"
 		"  -C LOG     print an old log, with the pieces put together\n"
 		"  -h         this text\n\n"
@@ -1217,8 +1236,9 @@ int main(int argc, char **argv) {
 	const char *xdg = getenv("XDG_STATE_HOME");
 	struct sigaction sa = { .sa_handler = on_signal, .sa_flags = SA_RESTART };
 	static const int sigs[] = { SIGINT, SIGTERM, SIGHUP, SIGWINCH, SIGTSTP };
-	int i, n = 0, status = 0, list = 0;
-	char **args;
+	int i, n = 0, status = 0, list = 0, fresh = 0;
+	const char *where;
+	char **args, *resume = NULL;
 
 	verbose_init(argv[0]);
 	for (i = 1; i < argc; i++) {
@@ -1229,6 +1249,7 @@ int main(int argc, char **argv) {
 		else if (!strcmp(argv[i], "-L") && i + 1 < argc) logdir = argv[++i];
 		else if (!strcmp(argv[i], "-R")) proxy_raw = 1;
 		else if (!strcmp(argv[i], "-l")) list = 1;
+		else if (!strcmp(argv[i], "-N")) fresh = 1;
 		else if (!strcmp(argv[i], "-C") && i + 1 < argc) {
 			sse_convert_log(argv[i+1]);
 			return 0;
@@ -1252,13 +1273,19 @@ int main(int argc, char **argv) {
 	steer = write_steer(state);
 
 	upstream = find_upstream(argv + i, &provider);
+	if (!fresh && (where = choose_where(argv + i)))
+		resume = sessions_choose(logdir?logdir:state, where);
 	proxy_init(upstream, logdir?logdir:state);
 	proxy_log_note("upstream", "url", upstream);
 
 	// our options come last, there the last one wins
-	args = ecalloc(argc - i + 20, sizeof(*args));
+	args = ecalloc(argc - i + 24, sizeof(*args));
 	args[n++] = noeta;
 	while (i < argc) args[n++] = argv[i++];
+	if (resume) {
+		args[n++] = "-r";
+		args[n++] = resume;
+	}
 	args[n++] = "-p";
 	args[n++] = "--input-format=stream-json";
 	args[n++] = "--output-format=stream-json";
@@ -1315,6 +1342,7 @@ int main(int argc, char **argv) {
 	free(state);
 	free(histfile);
 	free(steer);
+	free(resume);
 
 	if (st.not_ours) FATAL("%s started its own user interface instead of noeta -p. If it is a "
 			"script, it must pass on its arguments: exec noeta \"$@\"", noeta);

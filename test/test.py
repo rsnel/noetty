@@ -183,13 +183,23 @@ try:
     s.send("hello\r"); s.wait("the mock."); s.idle(1)
     check("  the status line has the model that is asked", b"ready | other-model |" in s.txt and b"ready | claude" not in s.txt and
         {r["body"]["model"] for r in log() if r["type"] == "request" and r["method"] == "POST"} == {"other-model"}); s.close()
-    s = Session(NOETA_BASE_URL="http://127.0.0.1:1"); s.wait("ready |"); s.send("hello\r"); 
+    ask = "1 to continue, or enter for a new conversation: "
+    s = Session(); check("offers the earlier conversation", s.wait("earlier conversations in this directory:") and s.wait(" hello") and s.wait(ask))
+    s.send("7\r"); check("  asks again after a wrong answer", s.wait(ask))
+    s.send("1\r"); check("  continues it", s.wait("-- continued") and s.wait("ready |")); s.close()
+    s = Session(); s.wait(ask); s.send("\r")
+    check("  or starts a new one", s.wait("/help for help") and s.wait("ready |") and b"-- continued" not in s.txt)
+    s.send("second\r"); s.wait("the mock."); s.wait("ready |"); s.close()
+    s = Session(); check("  the last one is first", s.wait("  1  ") and s.wait(" second") and s.wait("  2  ") and s.wait(" hello") and s.wait("continue 1-2, or"))
+    s.send("\x04"); s.idle(1); check("  ctrl-d stops", b"starting noeta" not in s.txt)
+    s = Session(cwd="/other"); check("does not ask in another directory", s.wait("ready |") and b"earlier" not in s.txt); s.close()
+    s = Session("-N", NOETA_BASE_URL="http://127.0.0.1:1"); s.wait("ready |"); s.send("hello\r"); 
     check("unreachable model is reported", s.wait("onnect", 30) and s.wait("request failed, trying again")); s.idle(1); s.send("\x03"); s.idle(1)
     s.close()
     check("  and logged", any(r.get("error") and r["type"] == "response" for r in log()))
     script = tmp + "/noeta-script"
     open(script, "w").write("#!/bin/sh\nprintf '\\033[?1049h\\033[1;1Hstart screen\\n' >&2\nsleep 30\n"); os.chmod(script, 0o755)
-    s = Session("-n", script)
+    s = Session("-N", "-n", script)
     check("a script that drops the arguments is explained", s.wait("must pass on its arguments") and b"start screen" not in s.txt)
     s = Session("-L", "/dev/full/x"); s.idle(); check("bad log directory is fatal", b"fatal" in s.out)
 finally:
