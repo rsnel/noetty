@@ -32,6 +32,9 @@ extern int proxy_raw;
 /* the URL to give to noeta instead of upstream */
 const char *proxy_url(void);
 
+/* where the requests go: scheme, host and port */
+const char *proxy_origin(void);
+
 const char *proxy_logfile(void);
 
 /* number of requests logged so far */

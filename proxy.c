@@ -581,6 +581,10 @@ const char *proxy_url(void) {
 	return p.url;
 }
 
+const char *proxy_origin(void) {
+	return p.origin;
+}
+
 const char *proxy_logfile(void) {
 	return p.logfile;
 }

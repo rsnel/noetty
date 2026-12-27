@@ -496,6 +496,9 @@ static void on_init(const json_t *msg) {
 	ask_cost('s');
 	ui_printf(BOLD, "noetty");
 	ui_printf(PLAIN, " (noeta %s) in %s\n", str(msg, "claude_code_version"), str(msg, "cwd"));
+	ui_printf(PLAIN, "model %s at %s\n", st.model, proxy_origin());
+	if (*str(msg, "noetty_old_model") && !is(msg, "noetty_old_model", st.model))
+		ui_printf(RED, "this session used %s before\n", str(msg, "noetty_old_model"));
 	if (!strcmp(st.mode, "bypassPermissions"))
 		ui_printf(PLAIN, "permission mode bypassPermissions asks for almost nothing, see /mode\n");
 	ui_printf(DIM, "log: %s\n/help for help\n", proxy_logfile());

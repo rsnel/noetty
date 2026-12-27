@@ -95,7 +95,8 @@ turns the colours off.
 any other. `noetty -l` lists them, the last one used at the end: when that was,
 the ID, the directory and the first prompt. It gets them from the logs, so
 sessions of noeta-tui or with a deleted log are not in it. A session always works
-in the directory where it started.
+in the directory where it started, but with the model of your settings of now.
+noetty warns if that is another model than before.
 
 `-c` and `-r ID` first show the conversation until then, also if it was forked
 or rewound in noeta-tui. A reply that was interrupted is not in it, noeta does

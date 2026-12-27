@@ -61,6 +61,10 @@ def _patch():
         if self.options.resume:
             # a session stays in its directory, wherever it is continued
             message["cwd"] = await self._recorded_cwd() or message.get("cwd")
+            # the model that it had is replaced by the one of now
+            if self.options.model:
+                message["noetty_old_model"] = message.get("model")
+                message["model"] = self.options.model
         return {**message, "noetty_steer": True,
                 "noetty_replay": bool(self.options.resume)}
 

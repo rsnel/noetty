@@ -178,6 +178,11 @@ try:
     check("list of sessions", len(listed) == 1 and re.fullmatch(r"\d{4}-\d\d-\d\d \d\d:\d\d  " + sid + "  " + re.escape(tmp) + "/work +hello", listed[0]))
     s = Session("-r", sid, cwd="/other"); s.wait("ready |")
     check("a session stays in its directory", b"in " + tmp.encode() + b"/work" in s.txt); s.close()
+    s = Session("-r", sid, NOETA_MODEL="other-model"); s.wait("ready |")
+    check("model of a continued session", b"model other-model at http://127.0.0.1:%d" % port in s.txt and b"this session used claude-sonnet-5-5 before" in s.txt)
+    s.send("hello\r"); s.wait("the mock."); s.idle(1)
+    check("  the status line has the model that is asked", b"ready | other-model |" in s.txt and b"ready | claude" not in s.txt and
+        {r["body"]["model"] for r in log() if r["type"] == "request" and r["method"] == "POST"} == {"other-model"}); s.close()
     s = Session(NOETA_BASE_URL="http://127.0.0.1:1"); s.wait("ready |"); s.send("hello\r"); 
     check("unreachable model is reported", s.wait("onnect", 30) and s.wait("request failed, trying again")); s.idle(1); s.send("\x03"); s.idle(1)
     s.close()
