@@ -35,6 +35,7 @@
 #define MAX_HEADER	65536
 #define RATE_TIME	3	// seconds, the speed is the average of this
 #define MAX_BODY	(256*1024*1024)
+#define MIN_IMAGE	4096	// characters, shorter ones stay in the log
 
 int proxy_raw = 0;
 
@@ -66,6 +67,12 @@ static struct {
 	CURLM *multi;
 	conn_t *conns;
 	int direct, failed;
+	struct {
+		unsigned long long hash;
+		size_t len;
+		unsigned long n;	// the request that has it
+	} *images;		// in the log
+	size_t nimages;
 	struct {
 		time_t sec;
 		size_t in, out;
@@ -216,6 +223,42 @@ static int is_secret(const char *name) {
 	return 0;
 }
 
+/* Every request has the whole conversation, with the images. Those are large, so
+ * after the first time we only tell where to find it. Returns the new length */
+static size_t shorten_images(const char *s, size_t len, unsigned long n, buf_t *out) {
+	const char *end = s + len, *done = s, *q = s;
+
+	while ((q = memchr(q, '"', end - q))) {
+		const char *start = ++q, *mark;
+		unsigned long long hash = 14695981039346656037ULL;
+		size_t i;
+		// a data URL, or only the data
+		if (end - q > 100 && !memcmp(q, "data:image/", 11) && (mark = memmem(q, 100, ";base64,", 8)))
+			start = mark + 8;
+		for (q = start; q < end && (isalnum((unsigned char)*q) || *q == '+' || *q == '/'); q++)
+			hash = (hash^(unsigned char)*q)*1099511628211ULL;
+		while (q < end && *q == '=') q++;
+		if (q - start < MIN_IMAGE || q == end || *q != '"') continue;
+		for (i = 0; i < p.nimages; i++)
+			if (p.images[i].hash == hash && p.images[i].len == (size_t)(q - start)) break;
+		if (i == p.nimages) {
+			if (!(p.images = realloc(p.images, (i + 1)*sizeof(*p.images))))
+				FATAL("not enough memory for the log");
+			p.images[p.nimages].hash = hash;
+			p.images[p.nimages].len = q - start;
+			p.images[p.nimages++].n = n;
+		}
+		// it can be there twice in the same request
+		if (p.images[i].n == n) continue;
+		buf_add(out, done, start - done);
+		buf_printf(out, "(%zu bytes, as in request %lu)", p.images[i].len, p.images[i].n);
+		done = q;
+	}
+	if (done != s) buf_add(out, done, end - done);
+
+	return out->len;
+}
+
 static void log_request(conn_t *c, const char *method, const char *url, json_t *headers) {
 	const char *body = c->in.data + c->body;
 	json_t *j = log_new("request"), *parsed;
@@ -225,8 +268,13 @@ static void log_request(conn_t *c, const char *method, const char *url, json_t *
 	json_object_set_new(j, "url", json_text(url, strlen(url)));
 	json_object_set_new(j, "headers", headers);
 	parsed = json_loadb(body, c->body_len, JSON_DECODE_ANY|JSON_ALLOW_NUL, NULL);
-	if (parsed) log_line(j, body, c->body_len);
-	else {
+	if (parsed) {
+		buf_t shorter = { 0 };
+		if (!proxy_raw && shorten_images(body, c->body_len, c->n, &shorter))
+			log_line(j, shorter.data, shorter.len);
+		else log_line(j, body, c->body_len);
+		buf_free(&shorter);
+	} else {
 		json_object_set_new(j, "body", json_text(body, c->body_len));
 		log_line(j, NULL, 0);
 	}
@@ -618,6 +666,7 @@ void proxy_free(void) {
 	free(p.url);
 	free(p.origin);
 	free(p.secret);
+	free(p.images);
 	free(p.logfile);
 	free(p.trouble);
 }

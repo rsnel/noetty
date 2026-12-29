@@ -198,6 +198,34 @@ try:
     s.close()
     check("  and logged", any(r.get("error") and r["type"] == "response" for r in log()))
 
+    # images
+    import base64, struct, zlib
+    def png(path, seed, w=80, h=80):
+        def part(t, d): return struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d))
+        import random; rnd = random.Random(seed)
+        open(path, "wb").write(b"\x89PNG\r\n\x1a\n" + part(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)) + part(b"IDAT", zlib.compress(b"".join(b"\0" + rnd.randbytes(3*w) for _ in range(h)))) + part(b"IEND", b""))
+        return base64.b64encode(open(path, "rb").read()).decode()
+    one, two, clip = (png(f"{tmp}/{x}.png", x) for x in ("one", "two é", "clip"))
+    os.mkdir(tmp + "/bin"); tool = tmp + "/bin/xclip"
+    open(tool, "w").write(f'#!/bin/sh\n[ "$*" = "-selection clipboard -t image/png -o" ] && cat {tmp}/clip.png\n'); os.chmod(tool, 0o755)
+    open(tmp + "/bad.png", "w").write("no image")
+    def sent(k=-1):
+        """the images in the last request, in base64 or what the log has instead"""
+        return re.findall(r'(?:"data": "|;base64,)([^"]*)"', json.dumps([r for r in log() if r["type"] == "request" and r.get("body")][k]["body"], ensure_ascii=False))
+    for provider, path in ("anthropic", ""), ("openai_compat", "/v1"), ("openai_responses", "/v1/responses"):
+        print("     images with", provider)
+        s = Session("-N", "--provider", provider, "--base-url", env["NOETA_BASE_URL"] + path, PATH=tmp + "/bin:" + env["PATH"]); s.wait("ready |")
+        def ask(text): s.send(text + "\r"); s.wait("waiting"); return s.wait("ready |")
+        s.send(f"\x1b[200~'{tmp}/one.png' file://{tmp}/two%20%C3%A9.png\x1b[201~"); check("dropped files", s.wait("[Image #1] [Image #2]")); ask("what is this?"); check("  are sent", sent() == [one, two])
+        s.send("\x16"); check("ctrl-v", s.wait("[Image #3]")); ask("and this"); got = sent(); check("  is sent, old ones are not logged again", got[-1] == clip and len(got) == 3 and all(re.fullmatch(r"\(\d+ bytes, as in request \d+\)", x) for x in got[:2]))
+        s.send(f"/image {tmp}/bad.png\r"); check("not an image", s.wait("is not a PNG"))
+        s.send(f"\x1b[200~{tmp}/bad.png and text\x1b[201~"); s.wait("bad.png and text"); s.send("\x15")
+        s.send(f"/image {tmp}/two é.png\r"); s.wait("[Image #4]"); s.send("\x15"); ask("without"); check("removed from the prompt", len(sent()) == 3)
+        s.close()
+    s = Session("-N"); s.wait("ready |"); s.send("/model deepseek-v4-pro\r"); s.wait("deepseek-v4-pro |"); s.send(f"/image {tmp}/one.png\r"); s.wait("[Image #1]"); s.send("look\r")
+    check("a model that cannot see", s.wait("not sent: according to noeta deepseek-v4-pro cannot see") and s.wait("ready |")); s.idle()
+    s.send("/model deepseek-flash\r"); s.wait("deepseek-flash |"); s.idle(); s.send("\x1b[A\x1b[A"); s.idle(); s.send("\r"); check("  and then one that can", s.wait("the mock.") and s.wait("ready |") and sent() == [one]); s.close()
+
     # -F: tools live and complete, and the search in the logs
     def call(*calls): s.send("CALL " + json.dumps(calls) + "\r"); s.mark = len(s.txt); s.wait("]]\r\n")
     def done(): return s.wait("The tool said") and s.wait("ready |")

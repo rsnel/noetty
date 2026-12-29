@@ -6,6 +6,8 @@ It changes some things of `noeta -p`:
   message back until the work is done. This passes it on immediately, and tells
   noetty when the model gets to see it.
 - a session that is continued first sends its history, for the terminal.
+- a prompt with an image that the model cannot see is refused. noeta would keep
+  it, and from then on every request of the session would fail.
 - the arguments of a tool are passed on while the model writes them, and the
   output of a command while it runs.
 
@@ -29,8 +31,11 @@ def _patch():
     from msgspec.structs import replace
     from noeta.core.events import (ChildEnded, Compacted, ExtensionRecorded, InputTaken,
                                    ModelCalled, ModelReplied, Say, TaskCreated, ToolFinished)
+    from noeta.backends.providers._common import model_admits_images
+    from noeta.core.types import Image
     from noeta.host.stream_json import StreamJson
 
+    set_model = StreamJson._on_set_model
     send, send_now, event, init, follow = (
         StreamJson.send, StreamJson._send_now, StreamJson._event,
         StreamJson._init_message, StreamJson._follow)
@@ -40,6 +45,12 @@ def _patch():
 
     async def new_send(self, message, prompt_uuid):
         await self._noetty_replayed.wait()  # first the old, then the new
+        model = getattr(self, "_noetty_model", None)
+        if model and any(isinstance(b, Image) for b in message.content) \
+                and not model_admits_images(model):
+            note(self, "noetty_refused", prompt=prompt_uuid, model=model,
+                 busy=self._turn is not None)
+            return
         busy = self._turn is not None and not self._finishing and not self._queued
         if not busy or message.text.startswith("/"):
             return await send(self, message, prompt_uuid)
@@ -68,8 +79,16 @@ def _patch():
             if self.options.model:
                 message["noetty_old_model"] = message.get("model")
                 message["model"] = self.options.model
+        self._noetty_model = message.get("model")
         return {**message, "noetty_steer": True,
                 "noetty_replay": bool(self.options.resume)}
+
+    async def new_set_model(self, request):
+        answer = await set_model(self, request)
+        self._noetty_model = request.get("model") or self.options.model
+        if self._noetty_model == "default":
+            self._noetty_model = self.options.model
+        return answer
 
     async def history(self, through):
         """The events of the conversation up to ``through``, oldest first. A
@@ -114,7 +133,7 @@ def _patch():
 
     StreamJson.send, StreamJson._send_now = new_send, new_send_now
     StreamJson._event, StreamJson._init_message = new_event, new_init
-    StreamJson._follow = new_follow
+    StreamJson._follow, StreamJson._on_set_model = new_follow, new_set_model
 
 
 def new_output(old, new):

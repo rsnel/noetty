@@ -28,6 +28,7 @@
 #include "verbose.h"
 #include "args.h"
 #include "buf.h"
+#include "images.h"
 #include "mcp.h"
 #include "md.h"
 #include "proxy.h"
@@ -128,7 +129,7 @@ static int sigpipe[2];
 
 /* the commands that do not go to noeta */
 static const char *own[] = { "/help", "/quit", "/exit", "/mode", "/model",
-	"/context", "/cost", "/log", "/raw", "/full" };
+	"/context", "/cost", "/log", "/raw", "/full", "/image" };
 
 static double now(void) {
 	struct timespec ts;
@@ -357,13 +358,19 @@ static void prompt_taken(const char *uuid) {
 }
 
 static void send_prompt(const char *text) {
-	json_t *j = json_string(text);
+	json_t *j = json_string(text), *list;
 	waiting_t *w, **wp;
 
 	if (!j) {
 		ui_printf(RED, "this is not valid UTF-8, not sent\n");
 		return;
 	}
+	list = json_pack("[{ss,sO}]", "type", "text", "text", j);
+	if (*text != '/') images_add_blocks(list, text);
+	if (json_array_size(list) > 1) {
+		json_decref(j);
+		j = list;
+	} else json_decref(list);
 	w = ecalloc(1, sizeof(*w));
 	w->text = estrdup(text);
 	snprintf(w->uuid, sizeof(w->uuid), "noetty-%d-%lu", (int)getpid(), ++st.nrequest);
@@ -373,6 +380,34 @@ static void send_prompt(const char *text) {
 				"message", "role", "user", "content", j));
 	if (st.busy || !st.session || st.replaying) show_waiting();
 	else prompt_taken(NULL);
+}
+
+/* the model cannot see the images of this prompt, the plugin did not send it */
+static void on_refused(const json_t *msg) {
+	waiting_t *w, **wp;
+
+	for (wp = &st.waiting; (w = *wp); wp = &w->next) if (!strcmp(w->uuid, str(msg, "prompt"))) break;
+	if (w) {
+		*wp = w->next;
+		show_prompt_text(w->text);
+		free(w->text);
+		free(w);
+		show_waiting();
+	}
+	ui_newline();
+	ui_printf(RED, "not sent: according to noeta %s cannot see images. Choose another model with "
+			"/model, then get the prompt back with the up arrow.\n", str(msg, "model"));
+	if (!json_is_true(json_object_get(msg, "busy")) && st.busy) set_busy(0);
+}
+
+/* ctrl-v (NULL), or a pasted text */
+static char *on_paste(const char *text) {
+	int n;
+
+	if (st.asking) return NULL;
+	if (text) return images_dropped(text);
+
+	return (n = images_add_clipboard())?easprintf("[Image #%d] ", n):NULL;
 }
 
 /* showing what happens */
@@ -738,6 +773,7 @@ static void on_system(const json_t *msg) {
 	else if (!strcmp(type, "noetty_args")) on_args(msg);
 	else if (!strcmp(type, "noetty_output")) on_output(msg);
 	else if (!strcmp(type, "noetty_cut")) on_cut();
+	else if (!strcmp(type, "noetty_refused")) on_refused(msg);
 	else if (!strcmp(type, "noetty_taken")) prompt_taken(str(msg, "prompt"));
 	else if (!strcmp(type, "noetty_prompt")) {
 		show_prompt_text(str(msg, "content"));
@@ -923,6 +959,8 @@ static void help(void) {
 		"/log           where the log is\n"
 		"/raw           show the markdown of the model as it is, or not\n"
 		"/full          show everything of a tool while it happens, or a summary\n"
+		"/image [FILE]  put an image in the prompt, from the clipboard without FILE\n"
+		"               (or ctrl-v, or drop the file on the terminal)\n"
 		"/quit          or ctrl-d\n"
 		"Other commands go to noeta, the tab key completes them (and filenames).\n"
 		"You can send a prompt while the model is busy, it reads that when it is ready\n"
@@ -956,6 +994,11 @@ static void user_line(const char *line) {
 		st.full = !st.full;
 		ui_printf(PLAIN, "tools are shown %s\n", st.full?"completely, while they work":
 				"when they are ready, long texts are cut off");
+	} else if ((arg = command(line, "/image"))) {
+		int n = *arg?images_add_file(arg):images_add_clipboard();
+		char *s = easprintf("[Image #%d] ", n);
+		if (n) ui_insert(s);
+		free(s);
 	} else if (command(line, "/cost")) ask_cost('u');
 	else if (command(line, "/context")) ask_context('u');
 	else if ((arg = command(line, "/mode"))) {
@@ -1532,6 +1575,7 @@ int main(int argc, char **argv) {
 	engine_start(args);
 	umask(0077);
 	ui_init(on_line, histfile);
+	ui_set_paste(on_paste);
 	for (size_t j = 0; j < sizeof(sigs)/sizeof(sigs[0]); j++) sigaction(sigs[j], &sa, NULL);
 
 	loop();
@@ -1571,6 +1615,7 @@ int main(int argc, char **argv) {
 	free(histfile);
 	free(steer);
 	free(mcp);
+	images_free();
 	free(resume);
 	live_free();
 	free(st.last_call);

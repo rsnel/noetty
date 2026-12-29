@@ -28,7 +28,9 @@ noeta gets a base URL on 127.0.0.1, where noetty listens. It logs each request
 and passes it on to the real URL. One file per run, mode 0600, in
 `~/.local/state/noetty`, one JSON object per line:
 
-- `request`: `n`, `method`, `url`, `headers` and `body`, exactly as noeta sent it
+- `request`: `n`, `method`, `url`, `headers` and `body`, exactly as noeta sent it,
+  except for images: they are in it once, after that there is `(N bytes, as in
+  request M)` (not with `-R`)
 - `response`: the same `n`, `status`, `seconds`, `headers`, `body` and `error` if
   it was cut short. A reply arrives in hundreds of pieces of a few letters,
   `body` is what they make together. If there is something in it that noetty
@@ -48,6 +50,28 @@ conversation, so long sessions give large files, and nothing deletes them.
 
 `noetty -C OLDLOG > NEWLOG` puts the pieces together in a log from before
 noetty did this itself, or one that was made with `-R`.
+
+## Images
+
+An image goes with the prompt if it has `[Image #1]` in it. That is put there by:
+
+- ctrl-v, for an image on the clipboard. This needs `wl-paste` (package
+  `wl-clipboard`) on Wayland, or `xclip` on X11, and does not work over ssh.
+- dropping image files on the terminal, or pasting their complete paths
+- `/image FILE`, or `/image` for the clipboard
+
+PNG, JPEG, GIF and WebP. Remove the text to leave the image out. The agent can also
+look at image files itself, just give the name.
+
+The model must be able to see images. noeta has a list of models for that; one that
+is not in it gets the images, and then the provider decides. If noeta knows that a
+model can't see them, it tells the model that an image that it reads was omitted
+("model is not vision-capable"), and noetty does not send a prompt with an image.
+Of the DeepSeek models `deepseek-flash` can see, `deepseek-v4-pro` can't:
+`/model deepseek-flash` switches. Don't switch to a model without vision in a
+conversation with images in the prompts, noeta refuses that until you switch back.
+With `openai_compat` the images in your prompts arrive, but what the agent reads
+itself doesn't, noeta sends that as text only.
 
 ## Showing everything of a tool
 

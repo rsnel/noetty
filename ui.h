@@ -40,6 +40,13 @@ void ui_init(void (*on_line)(char*), const char *histfile);
 
 void ui_free(void);
 
+/* Called for ctrl-v with NULL, and for a pasted text. Returns what to put in the
+ * prompt instead (to be freed by ui), or NULL */
+void ui_set_paste(char *(*paste)(const char*));
+
+/* start the next line with this, for on_line */
+void ui_insert(const char*);
+
 /* print untrusted text: control characters are made visible */
 void ui_text(style_t, const char*, size_t);
 

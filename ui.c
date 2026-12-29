@@ -51,6 +51,8 @@ typedef struct row_s {
 static struct {
 	struct termios saved, tty;
 	void (*on_line)(char*);
+	char *(*paste)(const char*);
+	char *insert;		// for the next line
 	const char *histfile;
 	int ready;		// the terminal is ours
 	int history, color, in_line;
@@ -542,6 +544,37 @@ static void got_line(char *line) {
 	(*ui.on_line)(line);
 }
 
+static int paste_key(int count, int key) {
+	char *s = ui.paste?(*ui.paste)(NULL):NULL;
+
+	if (s) rl_insert_text(s);
+	free(s);
+
+	return 0;
+}
+
+/* readline gives ctrl-v the meaning that it has in the terminal, for each line */
+static int bind_paste(void) {
+	return rl_bind_key('V' & 0x1f, paste_key);
+}
+
+static int paste_text(int count, int key) {
+	int start = rl_point, ret = rl_bracketed_paste_begin(count, key);
+	char *text, *s;
+
+	if (!ui.paste || rl_point <= start) return ret;
+	text = rl_copy_text(start, rl_point);
+	if ((s = (*ui.paste)(text))) {
+		rl_delete_text(start, rl_point);
+		rl_point = start;
+		rl_insert_text(s);
+	}
+	free(text);
+	free(s);
+
+	return ret;
+}
+
 /* the terminal */
 
 static void set_tty(const struct termios *t) {
@@ -623,6 +656,8 @@ void ui_init(void (*on_line)(char*), const char *histfile) {
 	rl_variable_bind("enable-bracketed-paste", "on");
 	rl_bind_keyseq("\033\r", insert_newline);	// alt-enter
 	rl_bind_key('L' & 0x1f, redraw);
+	rl_startup_hook = bind_paste;
+	rl_bind_keyseq("\033[200~", paste_text);
 	using_history();
 	history_comment_char = '#';
 	history_write_timestamps = 1;
@@ -649,11 +684,21 @@ void ui_free(void) {
 	ui.nrows = 0;
 	buf_free(&ui.keys);
 	buf_free(&ui.tail);
+	free(ui.insert);
 	free(ui.status);
 	free(ui.prompt);
-	ui.status = ui.prompt = NULL;
+	ui.insert = ui.status = ui.prompt = NULL;
 	fclose(rl_outstream);
 	rl_outstream = NULL;
+}
+
+void ui_set_paste(char *(*paste)(const char*)) {
+	ui.paste = paste;
+}
+
+void ui_insert(const char *s) {
+	free(ui.insert);
+	ui.insert = estrdup(s);
 }
 
 void ui_set_commands(char **words, size_t n) {
@@ -737,17 +782,27 @@ static int read_answer(int wait, int *height, int *width) {
 	return row;
 }
 
+static void read_key(void) {
+	rl_callback_read_char();
+	// readline clears the line after on_line()
+	if (!ui.insert) return;
+	rl_insert_text(ui.insert);
+	free(ui.insert);
+	ui.insert = NULL;
+	redisplay();
+}
+
 int ui_input_queued(void) {
 	int some = ui.keys.pos < ui.keys.len;
 
-	while (ui.keys.pos < ui.keys.len) rl_callback_read_char();
+	while (ui.keys.pos < ui.keys.len) read_key();
 
 	return some;
 }
 
 void ui_input(void) {
 	if (ui.answers) read_answer(0, NULL, NULL);
-	else rl_callback_read_char();
+	else read_key();
 	ui_input_queued();
 }
 
