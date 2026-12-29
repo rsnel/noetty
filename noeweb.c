@@ -359,8 +359,10 @@ static void on_request(http_t *c) {
 		return;
 	}
 	data = http_body(c, &len);
-	if (!(body = json_loadb(data, len, 0, NULL))) {
-		reply_text(c, 400, "that is not JSON\n");
+	body = json_loadb(data, len, 0, NULL);
+	if (!json_is_object(body)) {
+		json_decref(body);
+		reply_text(c, 400, "that is not a JSON object\n");
 		return;
 	}
 	if (!strcmp(path, "/api/open")) do_open(c, body);
@@ -470,13 +472,20 @@ int main(int argc, char **argv) {
 	if (strpbrk(w.realm, "\"\\\r\n")) FATAL("this realm cannot be used: %s", w.realm);
 	o.state = state = engine_state_dir();
 	if (o.logdir) engine_make_dirs(o.logdir);
-	if (worker) return worker_run(&o, argv + own);
+	if (worker) {
+		i = worker_run(&o, argv + own);
+		free(state);
+		return i;
+	}
 
 	w.key = read_key(state);
 	w.cookie = easprintf("noeweb_%d", w.port);
 	if (print) {
 		if (print == 'k') printf("%s\n", w.key);
 		else printf("http://127.0.0.1:%d/?key=%s\n", w.port, w.key);
+		free(w.key);
+		free(w.cookie);
+		free(state);
 		return 0;
 	}
 	// the workers have another directory, there these must still be right

@@ -22,6 +22,51 @@ the arguments: `exec noeta "$@"`. Do not set `NOETA_BASE_URL` or
 `NOETA_PROVIDER` in it, noetty can't see that. Set them in a script that starts
 noetty.
 
+## noeweb: the same in a web browser
+
+`noeweb` is a second program that shows conversations on a web page instead of
+the terminal. It prints an address, open that in a browser:
+
+    noeweb
+    http://127.0.0.1:8420/?key=...
+
+- More than one conversation at the same time, each in its own directory. They go
+  on when you close the page, and two browsers can look at the same one.
+- The sessions are those of noetty: what you start in one, you can continue in the
+  other. Don't have the same session open in both at the same time.
+- Thinking can be on or off, tools can be off, short (one line, click to open it)
+  or full. Both only change what you see.
+- Search in the conversation (enter: the one before), and a filter for the list
+  of conversations. What is off is not searched.
+- Questions about permission, images (paste, drop or choose), prompts while the
+  model is busy, the live output of commands and the log are as in noetty.
+- A conversation that nobody looks at and that does nothing is stopped after an
+  hour (`-t`), click on it to go on. *Close* stops it now.
+
+Options of noeta after those of noeweb are for every conversation, see `noeweb -h`.
+Stopping noeweb stops the conversations too. `deploy/noeweb.service` starts it with
+systemd, as your own user.
+
+### Who can use it
+
+**Whoever can use noeweb can run commands as you.** It only listens on 127.0.0.1,
+and only to who has the key in `~/.local/state/noetty/noeweb.key`. The address has
+it, after that it is in a cookie. `noeweb -u` prints the address again. Remove the
+file and start noeweb again to get a new key.
+
+To use it from elsewhere, put Apache in front of it, with https and a login.
+`deploy/apache2-noeweb.conf` is a complete example. Apache sends the key (`noeweb -k`),
+so a browser only needs the login. Other places than `/` work too:
+
+    ProxyPass /noeweb/ http://127.0.0.1:8420/ retry=0 timeout=75
+
+with `/noeweb/` and `/noeweb/api/logout` in the two `<Location>` blocks.
+
+**Log out** works as in memorylink: browsers keep a Basic login until they are
+closed, so the button replaces it with a dummy login, and the browser asks again.
+Apache has to let `/api/logout` through without a login for that, and `AuthName` must
+be `noeweb` (or what you give with `-r`). Conversations go on after you log out.
+
 ## The log
 
 noeta gets a base URL on 127.0.0.1, where noetty listens. It logs each request

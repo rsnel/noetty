@@ -11,7 +11,7 @@ objs := noetty.o args.o images.o md.o $(shared)
 webobjs := noeweb.o talk.o worker.o http.o web_files.o $(shared)
 web := $(wildcard web/*)
 
-.PHONY: all clean install check check-resize
+.PHONY: all clean install check check-resize check-browser
 
 all: noetty noeweb
 
@@ -49,12 +49,17 @@ clean:
 
 # needs python3 and noeta, but no model
 NOETA ?= noeta
-check: noetty md_test sse_test
+check: noetty noeweb md_test sse_test
 	python3 test/sse_test.py ./sse_test
 	./md_test test/md.txt 1 | cmp - test/md.expected
 	./md_test test/md.txt 100000 | cmp - test/md.expected
 	python3 test/mcp_test.py $(CURDIR)/noetty
 	python3 test/test.py $(CURDIR)/noetty $(NOETA)
+	python3 test/web_test.py $(CURDIR)/noetty $(CURDIR)/noeweb $(NOETA)
 
 check-resize: noetty
 	python3 test/resize.py $(CURDIR)/noetty $(NOETA)
+
+# needs node, playwright and chrome
+check-browser: noetty noeweb
+	node test/web.js $(CURDIR)/noeweb $(NOETA)

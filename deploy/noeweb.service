@@ -1,0 +1,26 @@
+# noeweb for one user, it starts with the computer:
+#
+#   cp deploy/noeweb.service ~/.config/systemd/user/
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now noeweb
+#   loginctl enable-linger        # also when you are not logged in
+#
+# It does not read your .bashrc. If your API key is not in ~/.noeta/config.toml
+# but in the environment, put it in ~/.config/noeweb.env (chmod 600):
+#
+#   NOETA_API_KEY=...
+
+[Unit]
+Description=noeweb, noeta in a web browser
+
+[Service]
+# %h is your home directory; noeta is in ~/.local/bin if uv installed it
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+EnvironmentFile=-%h/.config/noeweb.env
+ExecStart=/usr/local/bin/noeweb
+WorkingDirectory=%h
+Restart=on-failure
+TimeoutStopSec=20
+
+[Install]
+WantedBy=default.target
