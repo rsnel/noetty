@@ -88,6 +88,7 @@ def _patch():
         self._noetty_model = request.get("model") or self.options.model
         if self._noetty_model == "default":
             self._noetty_model = self.options.model
+        note(self, "noetty_model", model=self._noetty_model)
         return answer
 
     async def history(self, through):

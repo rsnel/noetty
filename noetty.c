@@ -28,6 +28,7 @@
 #include "verbose.h"
 #include "args.h"
 #include "buf.h"
+#include "engine.h"
 #include "images.h"
 #include "mcp.h"
 #include "md.h"
@@ -37,8 +38,6 @@
 #include "ui.h"
 
 /* steer.py */
-extern const char steer_py[];
-extern const size_t steer_py_len;
 
 #define PROMPT		"> "
 #define ASK_PROMPT	"allow? [y]es, [a]lways, [n]o, or say what to do instead: "
@@ -274,32 +273,6 @@ static void quit(void) {
 	if (st.busy) interrupt();
 	st.quitting = 1;
 	st.quit_since = now();
-}
-
-static void engine_start(char **argv) {
-	int in[2], out[2], err[2];
-
-	if (pipe2(in, O_CLOEXEC) || pipe2(out, O_CLOEXEC) || pipe2(err, O_CLOEXEC))
-		FATAL_errno("pipe2()");
-	if ((engine.pid = fork()) < 0) FATAL_errno("fork()");
-	if (!engine.pid) {
-		// a session of its own, ctrl-c is for us
-		setsid();
-		signal(SIGPIPE, SIG_DFL);
-		if (dup2(in[0], 0) < 0 || dup2(out[1], 1) < 0 || dup2(err[1], 2) < 0) _exit(127);
-		execvp(argv[0], argv);
-		fprintf(stderr, "cannot start %s: %s (is noeta installed? see -n)\n",
-				argv[0], strerror(errno));
-		_exit(127);
-	}
-	close(in[0]);
-	close(out[1]);
-	close(err[1]);
-	engine.in = in[1];
-	engine.out = out[0];
-	engine.err = err[0];
-	// noeta may be busy writing to us, waiting for each other is no good
-	fcntl(engine.in, F_SETFL, O_NONBLOCK);
 }
 
 /* the arguments of a tool, while the model writes them */
@@ -1311,138 +1284,6 @@ static void loop(void) {
 	}
 }
 
-/* finding out where the model is */
-
-static void noeta_home(char *path, size_t len, const char *file) {
-	const char *home = getenv("NOETA_HOME");
-
-	if (home && *home) snprintf(path, len, "%s/%s", home, file);
-	else snprintf(path, len, "%s/.noeta/%s", getenv("HOME"), file);
-}
-
-/* the environment variables in a settings file go above our own */
-static void read_settings(const char *path, int always, char **provider, char **base_url) {
-	json_error_t err;
-	json_t *j, *env;
-	const char *pr, *url;
-
-	if (access(path, F_OK)) return;
-	if (!(j = json_load_file(path, 0, &err)))
-		FATAL("%s:%d: %s, use --base-url and --provider", path, err.line, err.text);
-	env = json_object_get(j, "env");
-	pr = json_string_value(json_object_get(env, "NOETA_PROVIDER"));
-	url = json_string_value(json_object_get(env, "NOETA_BASE_URL"));
-	// only if noeta trusts the project; we do not guess, because the
-	// key of one provider must not go to another
-	if (!always && (pr || url)) FATAL("%s sets the provider or its base URL, "
-			"give --base-url and --provider on the command line", path);
-	set_str(provider, pr);
-	set_str(base_url, url);
-	json_decref(j);
-}
-
-/* the top level of config.toml, no more TOML than we need */
-static void read_config(char **provider, char **base_url) {
-	char path[4096], *line = NULL;
-	size_t size = 0;
-	FILE *fp;
-
-	noeta_home(path, sizeof(path), "config.toml");
-	if (!(fp = fopen(path, "r"))) return;
-	while (getline(&line, &size, fp) > 0) {
-		char *s = line + strspn(line, " \t"), **dst, *end, q;
-		if (*s == '[') break;
-		if (!strncmp(s, "base_url", 8)) {
-			dst = base_url;
-			s += 8;
-		} else if (!strncmp(s, "provider", 8)) {
-			dst = provider;
-			s += 8;
-		} else continue;
-		s += strspn(s, " \t");
-		if (*s != '=') continue;
-		s += 1 + strspn(s + 1, " \t");
-		q = *s++;
-		if ((q != '"' && q != '\'') || !(end = strchr(s, q)) || memchr(s, '\\', end - s))
-			FATAL("%s: cannot read this line, use --base-url and --provider: %s", path, line);
-		*end = '\0';
-		if (!*dst) *dst = estrdup(s);
-	}
-	free(line);
-	fclose(fp);
-}
-
-static char *find_upstream(char **args, char **provider) {
-	char *base_url = NULL, *arg_url = NULL, *arg_provider = NULL, path[4096];
-	const char *project = ".";
-	int settings = 0;
-
-	for (char **a = args; *a; a++) {
-		char **dst = !strncmp(*a, "--base-url", 10)?&arg_url:
-			!strncmp(*a, "--provider", 10)?&arg_provider:NULL;
-		if (!strncmp(*a, "--settings", 10) || !strncmp(*a, "--setting-sources", 17)) settings = 1;
-		if (!strcmp(*a, "--cwd") && a[1]) project = a[1];
-		else if (!strncmp(*a, "--cwd=", 6)) project = *a + 6;
-		if (!dst) continue;
-		if ((*a)[10] == '=') set_str(dst, *a + 11);
-		else if (!(*a)[10] && a[1]) set_str(dst, a[1]);
-	}
-
-	if (!arg_url || !arg_provider) {
-		if (settings) FATAL("--settings and --setting-sources need --base-url and --provider too");
-		set_str(provider, getenv("NOETA_PROVIDER"));
-		set_str(&base_url, getenv("NOETA_BASE_URL"));
-		noeta_home(path, sizeof(path), "settings.json");
-		read_settings(path, 1, provider, &base_url);
-		snprintf(path, sizeof(path), "%s/.noeta/settings.json", project);
-		read_settings(path, 0, provider, &base_url);
-		snprintf(path, sizeof(path), "%s/.noeta/settings.local.json", project);
-		read_settings(path, 0, provider, &base_url);
-		read_settings("/etc/noeta/managed-settings.json", 1, provider, &base_url);
-		if (*provider && !**provider) {
-			free(*provider);
-			*provider = NULL;
-		}
-		if (base_url && !*base_url) {
-			free(base_url);
-			base_url = NULL;
-		}
-		read_config(provider, &base_url);
-	}
-	if (arg_provider) {
-		free(*provider);
-		*provider = arg_provider;
-	}
-	if (arg_url) {
-		free(base_url);
-		base_url = arg_url;
-	}
-	if (!*provider) *provider = estrdup("anthropic");
-	if (strcmp(*provider, "anthropic") && strcmp(*provider, "openai_compat") &&
-			strcmp(*provider, "openai_responses"))
-		FATAL("cannot log provider %s, only anthropic, openai_compat and "
-				"openai_responses; give --provider and --base-url", *provider);
-	if (!base_url) {
-		if (strcmp(*provider, "anthropic")) FATAL("provider %s needs --base-url", *provider);
-		base_url = estrdup("https://api.anthropic.com");
-	}
-
-	return base_url;
-}
-
-/* the plugin is compiled in, noeta wants a file */
-static char *write_steer(const char *state) {
-	char *path = easprintf("%s/noetty_steer.py", state), *tmp = easprintf("%s/.steer-XXXXXX", state);
-	int fd = mkostemp(tmp, O_CLOEXEC);
-
-	// rename, because another noetty may be starting
-	if (fd < 0 || write(fd, steer_py, steer_py_len) != (ssize_t)steer_py_len || close(fd) ||
-			rename(tmp, path)) FATAL_errno("writing %s", path);
-	free(tmp);
-
-	return path;
-}
-
 /* the directory where noeta will work, or NULL if the options already tell
  * which session we want */
 static const char *choose_where(char **args) {
@@ -1459,18 +1300,6 @@ static const char *choose_where(char **args) {
 	}
 
 	return cwd;
-}
-
-static void make_dirs(const char *path) {
-	char *copy = estrdup(path);
-
-	for (char *s = copy + 1; ; s++) if (*s == '/' || !*s) {
-		char c = *s;
-		*s = '\0';
-		if (mkdir(copy, 0700) && errno != EEXIST) FATAL_errno("mkdir %s", copy);
-		if (!(*s = c)) break;
-	}
-	free(copy);
 }
 
 static void usage(void) {
@@ -1492,13 +1321,12 @@ static void usage(void) {
 }
 
 int main(int argc, char **argv) {
-	char *noeta = "noeta", *logdir = NULL, *state, *histfile, *steer, *provider = NULL, *upstream;
-	const char *xdg = getenv("XDG_STATE_HOME");
+	char *noeta = "noeta", *logdir = NULL, *state, *histfile;
 	struct sigaction sa = { .sa_handler = on_signal, .sa_flags = SA_RESTART };
 	static const int sigs[] = { SIGINT, SIGTERM, SIGHUP, SIGWINCH, SIGTSTP };
-	int i, n = 0, status = 0, list = 0, fresh = 0, search = 1;
+	int i, status = 0, list = 0, fresh = 0, search = 1;
 	const char *where;
-	char **args, *resume = NULL, *mcp = NULL;
+	char **args, *resume = NULL;
 
 	verbose_init(argv[0]);
 	for (i = 1; i < argc; i++) {
@@ -1519,60 +1347,25 @@ int main(int argc, char **argv) {
 		}
 		else break;
 	}
-	if (!getenv("HOME")) FATAL("HOME is not set");
 	if (!list && (!isatty(STDIN_FILENO) || !isatty(STDOUT_FILENO)))
 		FATAL("needs a terminal, in a script use noeta -p");
 
-	state = (xdg && *xdg)?easprintf("%s/noetty", xdg):
-		easprintf("%s/.local/state/noetty", getenv("HOME"));
-	make_dirs(state);
-	if (logdir) make_dirs(logdir);
+	state = engine_state_dir();
+	if (logdir) engine_make_dirs(logdir);
 	if (list) {
 		sessions_list(logdir?logdir:state);
 		free(state);
 		return 0;
 	}
 	histfile = easprintf("%s/history", state);
-	steer = write_steer(state);
-
-	upstream = find_upstream(argv + i, &provider);
 	if (!fresh && (where = choose_where(argv + i)))
 		resume = sessions_choose(logdir?logdir:state, where);
-	proxy_init(upstream, logdir?logdir:state);
-	proxy_log_note("upstream", "url", upstream);
-
-	if (search) mcp = mcp_config(proxy_logfile());
-
-	// our options come last, there the last one wins
-	args = ecalloc(argc - i + 28, sizeof(*args));
-	args[n++] = noeta;
-	while (i < argc) args[n++] = argv[i++];
-	if (resume) {
-		args[n++] = "-r";
-		args[n++] = resume;
-	}
-	args[n++] = "-p";
-	args[n++] = "--input-format=stream-json";
-	args[n++] = "--output-format=stream-json";
-	args[n++] = "--verbose";
-	args[n++] = "--include-partial-messages";
-	args[n++] = "--permission-prompt-tool=stdio";
-	args[n++] = "--plugin-dir";
-	args[n++] = steer;
-	if (mcp) {
-		args[n++] = "--mcp-config";
-		args[n++] = mcp;
-		args[n++] = "--allowedTools";
-		args[n++] = "mcp__noetty";
-	}
-	args[n++] = "--provider";
-	args[n++] = provider;
-	args[n++] = "--base-url";
-	args[n++] = (char*)proxy_url();
+	args = engine_prepare(&(engine_options_t){ .noeta = noeta, .state = state, .logdir = logdir,
+			.resume = resume, .search = search }, argv + i);
 
 	if (pipe2(sigpipe, O_CLOEXEC|O_NONBLOCK)) FATAL_errno("pipe2()");
 	signal(SIGPIPE, SIG_IGN);
-	engine_start(args);
+	engine.pid = engine_start(args, &engine.in, &engine.out, &engine.err);
 	umask(0077);
 	ui_init(on_line, histfile);
 	ui_set_paste(on_paste);
@@ -1608,13 +1401,9 @@ int main(int argc, char **argv) {
 	free(st.model);
 	free(st.new_model);
 	free(st.cwd);
-	free(args);
-	free(provider);
-	free(upstream);
 	free(state);
 	free(histfile);
-	free(steer);
-	free(mcp);
+	engine_free();
 	images_free();
 	free(resume);
 	live_free();
