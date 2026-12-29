@@ -410,7 +410,7 @@ static void loop(int idle) {
 		if (time(NULL) - alive >= ALIVE_TIME) {
 			alive = time(NULL);
 			http_keep_alive();
-			if (idle) talk_expire(60*idle);
+			talk_expire(60*idle);
 		}
 		if (w.changed) {
 			json_t *list = talk_list();

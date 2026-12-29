@@ -655,8 +655,11 @@ void talk_expire(int idle) {
 		watcher_t *w = watchers;
 		next = t->next;
 		while (w && w->talk != t) w = w->next;
-		if (w || t->busy || t->asks || t->stopping || time(NULL) - t->used < idle) continue;
-		talk_stop(t);
+		if (w) continue;
+		// after that it is in the list of earlier ones
+		if (t->ended && t->stopping) talk_delete(t);
+		else if (idle && !t->ended && !t->busy && !t->asks && !t->stopping &&
+				time(NULL) - t->used >= idle) talk_stop(t);
 	}
 }
 

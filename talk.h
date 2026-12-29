@@ -78,7 +78,8 @@ size_t talk_count(void);
 void talk_before(struct pollfd*);
 void talk_after(const struct pollfd*);
 
-/* stop those that nobody looks at and that do nothing, after so many seconds */
+/* Stop those that nobody looks at and that do nothing, after so many seconds (0:
+ * never). Forget those that were stopped, if nobody looks at them */
 void talk_expire(int idle);
 
 /* stop everything, waits for it */

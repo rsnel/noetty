@@ -51,7 +51,7 @@ class Watch(threading.Thread):
                 if f(*self.events[self.mark-1]): return self.events[self.mark-1][1]
             try: self.events.append(self.q.get(timeout=max(end - time.time(), 0.01)))
             except queue.Empty: print("   not seen, the last ones are", json.dumps(self.events[-4:])[-900:]); return None
-    def close(self): self.c.sock and self.c.sock.shutdown(socket.SHUT_RDWR)
+    def close(self): self.r.fp.raw._sock.shutdown(socket.SHUT_RDWR)
 def sub(x): return lambda n, d: isinstance(d, dict) and d.get("subtype") == x
 def typ(x): return lambda n, d: isinstance(d, dict) and d.get("type") == x
 def answer(text): return lambda n, d: isinstance(d, dict) and d.get("type") == "assistant" and text in json.dumps(d, ensure_ascii=False)
