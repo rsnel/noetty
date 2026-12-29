@@ -483,7 +483,7 @@ const char *talk_prompt(talk_t *t, json_t *content) {
 
 const char *talk_control(talk_t *t, json_t *request) {
 	static const char *allowed[] = { "set_model", "set_permission_mode", "get_context_usage",
-		"get_session_cost", "list_models", NULL };
+		"get_session_cost", "list_models", "noetty_cancel", NULL };
 	const char *type = str(request, "subtype");
 
 	if (t->ended) return "this conversation is not running";

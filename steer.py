@@ -3,8 +3,8 @@
 It changes some things of `noeta -p`:
 
 - noeta reads a message between two steps of its work, but `noeta -p` keeps a
-  message back until the work is done. This passes it on immediately, and tells
-  noetty when the model gets to see it.
+  message back until the work is done. This passes it on when the model is going
+  to be called again, and tells noetty that. Until then it can be cancelled.
 - a session that is continued first sends its history, for the terminal.
 - a prompt with an image that the model cannot see is refused. noeta would keep
   it, and from then on every request of the session would fail.
@@ -29,19 +29,52 @@ class NoettySteer(Extension):
 
 def _patch():
     from msgspec.structs import replace
-    from noeta.core.events import (ChildEnded, Compacted, ExtensionRecorded, InputTaken,
-                                   ModelCalled, ModelReplied, Say, TaskCreated, ToolFinished)
+    from noeta.core.events import (Cancel, ChildEnded, Compacted, ExtensionRecorded, InputTaken,
+                                   ModelCalled, ModelReplied, Say, TaskCreated, ToolFinished,
+                                   Waiting)
+    from noeta.core.runner.task import TaskRun
     from noeta.backends.providers._common import model_admits_images
     from noeta.core.types import Image
     from noeta.host.stream_json import StreamJson
 
-    set_model = StreamJson._on_set_model
+    set_model, refuse_open_asks = StreamJson._on_set_model, StreamJson.refuse_open_asks
     send, send_now, event, init, follow = (
         StreamJson.send, StreamJson._send_now, StreamJson._event,
         StreamJson._init_message, StreamJson._follow)
 
+    take_input = TaskRun.take_input
+    talks = {}  # task id -> StreamJson, there is only one
+
     def note(self, subtype, **fields):
         self._put(self._message(type="system", subtype=subtype, **fields))
+
+    async def pass_on(self):
+        """Give what waits (in noeta's own queue) to the task, for its next
+        step. A command stays, that is for noeta when the work is done."""
+        while True:
+            item = next(((m, u) for m, u in self._queued if u not in self._noetty_sent
+                         and not m.text.startswith("/")), None)
+            if item is None:
+                return
+            message, uuid = item
+            self._noetty_sent.add(uuid)  # too late to cancel
+            self._queued.remove(item)
+            self._uuids[uuid] = await self.client.send(self.task_id, message, when="now")
+
+    async def new_take_input(self):
+        """Between two steps of a task."""
+        talk = talks.get(self.task_id)
+        # as long as there are tools to run the model does not read anything
+        if talk is not None and talk._queued and talk._turn is not None \
+                and not self.state.open_calls:
+            try:
+                items = await self.store.inbox(self.task_id, after=self.state.inbox_read)
+                # after an interrupt it is a turn of its own
+                if not any(isinstance(item.body, Cancel) for item in items):
+                    await pass_on(talk)
+            except Exception as exc:
+                logging.getLogger("noetty").warning("a prompt waits longer: %s", exc)
+        await take_input(self)
 
     async def new_send(self, message, prompt_uuid):
         await self._noetty_replayed.wait()  # first the old, then the new
@@ -51,13 +84,28 @@ def _patch():
             note(self, "noetty_refused", prompt=prompt_uuid, model=model,
                  busy=self._turn is not None)
             return
-        busy = self._turn is not None and not self._finishing and not self._queued
-        if not busy or message.text.startswith("/"):
-            return await send(self, message, prompt_uuid)
-        self._uuids[prompt_uuid] = await self.client.send(
-            self.task_id, message, when="now")
+        await send(self, message, prompt_uuid)
+        if self._noetty_idle and self._turn is not None and not self._finishing:
+            await pass_on(self)
+
+    async def new_refuse_open_asks(self):
+        """The input ended, noetty stops: what waits is not going to happen."""
+        self._queued[:] = [(m, u) for m, u in self._queued if u in self._noetty_sent]
+        await refuse_open_asks(self)
+
+    async def cancel_prompt(self, request):
+        uuid = request.get("prompt")
+        for item in self._queued:
+            if item[1] == uuid and uuid not in self._noetty_sent:
+                self._queued.remove(item)
+                note(self, "noetty_cancelled", prompt=uuid)
+                return {}
+        # noeta hides the text of an exception
+        return {"text": "Too late to cancel, the model already has this prompt."}
 
     async def new_send_now(self, message, prompt_uuid):
+        self._noetty_sent.add(prompt_uuid)
+        self._noetty_idle = False
         note(self, "noetty_taken", prompt=prompt_uuid)
         await send_now(self, message, prompt_uuid)
 
@@ -68,9 +116,17 @@ def _patch():
                 if seq in seqs:
                     note(self, "noetty_taken", prompt=uuid)
         await event(self, rec)
+        # the model is done, but not its sub-agents in the background: then there
+        # is no next step, a prompt has to wake it up
+        self._noetty_idle = isinstance(rec.event, Waiting) and rec.event.on == "input" \
+            and self._turn is not None and self._turn.taken
+        if self._noetty_idle and not self._finishing:
+            await pass_on(self)
 
     async def new_init(self):
         self._noetty_replayed = asyncio.Event()
+        self._noetty_sent, self._noetty_idle = set(), False
+        talks[self.task_id] = self
         message = await init(self)
         if self.options.resume:
             # a session stays in its directory, wherever it is continued
@@ -135,6 +191,9 @@ def _patch():
     StreamJson.send, StreamJson._send_now = new_send, new_send_now
     StreamJson._event, StreamJson._init_message = new_event, new_init
     StreamJson._follow, StreamJson._on_set_model = new_follow, new_set_model
+    StreamJson._on_noetty_cancel = cancel_prompt
+    StreamJson.refuse_open_asks = new_refuse_open_asks
+    TaskRun.take_input = new_take_input
 
 
 def new_output(old, new):

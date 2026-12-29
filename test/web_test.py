@@ -86,6 +86,7 @@ try:
     one = ask("/api/open", {"cwd": tmp + "/work", "mode": "default"})[1]["key"]; w = Watch(one); init = w.wait(sub("init"))
     check("start", init and init["cwd"] == tmp + "/work" and init["permissionMode"] == "default")
     prompt(one, "hello"); check("a prompt", w.wait(sub("prompt"))["content"] == "hello" and w.wait(sub("noetty_taken")) and w.wait(typ("stream_event")) and w.wait(answer("the mock.")) and w.wait(typ("result")))
+    time.sleep(1.5)   # the context and the cost come after the result
     w2 = Watch(one); w2.wait(lambda n, d: n == "ready"); check("a second browser sees the same, without the pieces", any(answer("the mock.")(*e) for e in w2.events) and not any(typ("stream_event")(*e) for e in w2.events) and w2.id == w.id)
     w3 = Watch(one, w.id); w3.wait(lambda n, d: n == "ready"); check("  or only what is new", len([e for e in w3.events if e[0] is None]) == 0); w3.close()
     prompt(one, "CALL " + json.dumps([["Bash", {"command": "touch no"}]])); q = w.wait(typ("control_request")); a = {"s": one, "request_id": q["request_id"], "behavior": "deny", "message": "never"}
@@ -100,6 +101,10 @@ try:
     busy = {x["key"]: x["busy"] for x in v.wait(lambda n, d: n == "running" and not [x for x in d if x["key"] == two][0]["busy"])}
     u = w.wait(typ("user")); ok = tmp + "/other" in json.dumps(r) and busy == {one: True, two: False} and tmp + "/work" in json.dumps(u) and w.wait(typ("result")); check("two conversations, each in its directory" + ("" if ok else json.dumps([r, busy, u])), ok)
     prompt(one, "CALL " + json.dumps([["Bash", {"command": "sleep 60"}]])); w.wait(typ("assistant")); time.sleep(0.5); t = time.time(); ask("/api/interrupt", {"s": one}); check("interrupt", w.wait(typ("result")) and time.time() - t < 8)
+    # cancel a prompt that waits
+    prompt(one, 'CALL [["Bash", {"command": "sleep 4; echo slept"}]]'); w.wait(typ("assistant")); prompt(one, "NOTTHIS"); u = w.wait(sub("prompt"))["uuid"]; prompt(one, "BUTTHIS"); cancel = {"s": one, "request": {"subtype": "noetty_cancel", "prompt": u}}
+    ask("/api/control", cancel); check("cancel a waiting prompt", w.wait(sub("noetty_cancelled"))["prompt"] == u and w.wait(sub("noetty_taken"))["prompt"] != u and w.wait(typ("result")))
+    ask("/api/control", cancel); check("  only once", w.wait(lambda n, d: typ("control_response")(n, d) and "Too late" in json.dumps(d)))
     # from noeweb to noetty
     sid = init["session_id"]; check("open what is open", ask("/api/open", {"resume": sid})[1]["key"] == one)
     ask("/api/stop", {"s": one}); check("stop", w.wait(sub("ended"))["asked"] and not [x for x in w.wait(lambda n, d: n == "running") if x["key"] == one][0]["busy"])

@@ -226,6 +226,23 @@ try:
     check("a model that cannot see", s.wait("not sent: according to noeta deepseek-v4-pro cannot see") and s.wait("ready |")); s.idle()
     s.send("/model deepseek-flash\r"); s.wait("deepseek-flash |"); s.idle(); s.send("\x1b[A\x1b[A"); s.idle(); s.send("\r"); check("  and then one that can", s.wait("the mock.") and s.wait("ready |") and sent() == [one]); s.close()
 
+    # cancelling prompts that wait
+    s = Session("-N", "--permission-mode", "bypassPermissions"); s.wait("ready |")
+    def say(x): s.send(x + "\r")
+    def asked(x): return any(x in json.dumps(m) for r in log() if r["type"] == "request" and r.get("body") for m in r["body"]["messages"][-3:])
+    say("/cancel"); check("nothing to cancel", s.wait("there is no such prompt")); say("/cancel x"); s.wait("/cancel 2 for number 2")
+    say('CALL [["Bash", {"command": "sleep 5; echo slept"}]]'); s.wait("running Bash")
+    for x in ("ONE", "TWO", "THREE"): say(x); time.sleep(0.2)
+    check("waiting prompts have a number", s.wait("waiting 3: THREE")); say("/cancel"); check("cancel the last one", s.wait("cancelled: THREE")); say("/cancel 1"); check("  or another", s.wait("cancelled: ONE"))
+    check("  the other one is read", s.wait("| slept") and s.wait("> TWO") and s.wait("ready |") and asked("TWO")); check("  those not", not asked("ONE") and not asked("THREE"))
+    say("STEPS"); s.wait("| step"); say("CANCELME"); s.wait("waiting: CANCELME"); say("/cancel"); gone = s.wait("cancelled: CANCELME"); say("STEERED"); check("  also between steps", gone and s.wait("I read your message") and s.wait("ready |") and not asked("CANCELME"))
+    say('CALL [["Bash", {"command": "sleep 3"}]]'); s.wait("running Bash"); say("/nothing"); s.wait("waiting: /nothing"); say("/cancel"); check("  a command too", s.wait("cancelled: /nothing") and s.wait("ready |"))
+    # the model is done, its sub-agent is not
+    say("CALL " + json.dumps([["Agent", {"description": "d", "prompt": 'CALL [["Bash", {"command": "sleep 7; echo agent"}]]'}]])); s.wait("The tool said"); s.idle(1); t = time.time(); say("WAKEUP")
+    check("a prompt while only a sub-agent works", s.wait("> WAKEUP") and s.wait("the mock.") and time.time() - t < 4 and s.wait("completed") and s.wait("ready |"))
+    # quit does not start what waits
+    say('CALL [["Bash", {"command": "sleep 60"}]]'); s.wait("running Bash"); say("NEVER"); s.wait("waiting: NEVER"); t = time.time(); s.close(); check("quit with a prompt that waits", time.time() - t < 5 and not asked("NEVER"))
+
     # -F: tools live and complete, and the search in the logs
     def call(*calls): s.send("CALL " + json.dumps(calls) + "\r"); s.mark = len(s.txt); s.wait("]]\r\n")
     def done(): return s.wait("The tool said") and s.wait("ready |")

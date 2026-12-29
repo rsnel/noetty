@@ -473,6 +473,11 @@ class Talk {
 			this.busy = msg.busy;
 			this.notice(`Not sent: according to noeta ${msg.model} cannot see images. Choose another model and send it again.`, true);
 			break;
+		case "noetty_cancelled":
+			this.waiting.delete(msg.prompt);
+			this.showWaiting();
+			if (this.cancelled?.uuid === msg.prompt) this.giveBack(this.cancelled.content);
+			break;
 		case "noetty_args":
 			this.busy = true;
 			this.livePart("tool" + msg.index, "tool", msg.text, msg.name);
@@ -656,8 +661,35 @@ class Talk {
 	/* -- below the conversation -- */
 
 	showWaiting() {
-		$("waiting").replaceChildren(...[...this.waiting.values()].map(c => el("div", "", "Waiting: " +
-			(typeof c === "string"?c:c.map(b => b.text ?? "(image)").join(" ")))));
+		$("waiting").replaceChildren(...[...this.waiting].map(([uuid, c]) => {
+			const text = typeof c === "string"?c:c.map(b => b.text ?? "(image)").join(" "), button = el("button", "", "Cancel");
+			button.type = "button";
+			button.setAttribute("aria-label", "Cancel this prompt: " + text.slice(0, 80));
+			button.addEventListener("click", () => this.cancel(uuid, c, button));
+			return el("div", "", el("span", "", "Waiting: " + text), button);
+		}));
+	}
+
+	async cancel(uuid, content, button) {
+		button.disabled = true;
+		this.cancelled = { uuid, content };
+		try {
+			await post("control", { s: this.key, request: { subtype: "noetty_cancel", prompt: uuid } });
+		} catch (e) {
+			this.notice(e.message, true);
+			button.disabled = false;
+		}
+	}
+
+	/* back to where it was typed, to change it, if there is nothing else */
+	giveBack(content) {
+		if (current !== this || $("prompt").value.trim() || images.length) return;
+		const list = typeof content === "string"?[{ type: "text", text: content }]:content;
+		$("prompt").value = list.filter(b => b.type === "text").map(b => b.text).join("\n");
+		images = list.filter(b => b.type === "image");
+		showImages();
+		growPrompt();
+		$("prompt").focus();
 	}
 
 	showStatus() {

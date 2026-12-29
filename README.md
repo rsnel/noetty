@@ -218,9 +218,14 @@ not keep those (our log does). This too is done by the plugin below.
 You can type and send while the model is busy. The prompt is shown as "waiting"
 until the model reads it, at the next step of its work. noeta can do that, but
 not through `noeta -p`. Therefore noetty gives it a small plugin (`steer.py`,
-compiled in, written to the state directory) that changes one internal function
+compiled in, written to the state directory) that changes some internal functions
 of noeta. If that does not fit a future noeta, prompts wait until the work is
 done. The plugin is not recorded in the session, noeta-tui can still open it.
+
+`/cancel` takes back a prompt that is still waiting: the last one, or with `/cancel 2`
+number 2. In noeweb there is a button next to it, that puts the text back where you
+typed it. While tools are running the model does not read anything, so then it is not
+too late. A prompt that waits is lost if you quit.
 
 A question of noeta only takes the prompt when it is empty and you did not type
 for a second, so you can't approve anything by accident.

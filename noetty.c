@@ -128,7 +128,7 @@ static int sigpipe[2];
 
 /* the commands that do not go to noeta */
 static const char *own[] = { "/help", "/quit", "/exit", "/mode", "/model",
-	"/context", "/cost", "/log", "/raw", "/full", "/image" };
+	"/context", "/cost", "/log", "/raw", "/full", "/image", "/cancel" };
 
 static double now(void) {
 	struct timespec ts;
@@ -302,7 +302,8 @@ static void show_waiting(void) {
 
 	for (waiting_t *w = st.waiting; w; w = w->next) n++;
 	lines = ecalloc(n + 1, sizeof(*lines));
-	for (waiting_t *w = st.waiting; w; w = w->next) lines[i++] = easprintf("waiting: %s", w->text);
+	for (waiting_t *w = st.waiting; w; w = w->next, i++) lines[i] = n > 1?
+		easprintf("waiting %zu: %s", i + 1, w->text):easprintf("waiting: %s", w->text);
 	ui_set_waiting(lines, n);
 }
 
@@ -353,6 +354,35 @@ static void send_prompt(const char *text) {
 				"message", "role", "user", "content", j));
 	if (st.busy || !st.session || st.replaying) show_waiting();
 	else prompt_taken(NULL);
+}
+
+/* which is a number, or empty for the last one; noeta tells if it is too late */
+static void cancel_prompt(const char *which) {
+	waiting_t *w = st.waiting;
+	char *end;
+	unsigned long n = 0;
+
+	if (*which && ((n = strtoul(which, &end, 10)) < 1 || *end)) {
+		ui_printf(RED, "/cancel, or /cancel 2 for number 2\n");
+		return;
+	}
+	if (n) while (w && --n) w = w->next;
+	else while (w && w->next) w = w->next;
+	if (!w) ui_printf(RED, "there is no such prompt waiting\n");
+	else send_control('u', json_pack("{ss,ss}", "subtype", "noetty_cancel", "prompt", w->uuid));
+}
+
+static void on_cancelled(const char *uuid) {
+	waiting_t *w, **wp;
+
+	for (wp = &st.waiting; (w = *wp); wp = &w->next) if (!strcmp(w->uuid, uuid)) break;
+	if (!w) return;
+	*wp = w->next;
+	ui_newline();
+	ui_printf(DIM, "cancelled: %s\n", w->text);
+	free(w->text);
+	free(w);
+	show_waiting();
 }
 
 /* the model cannot see the images of this prompt, the plugin did not send it */
@@ -747,6 +777,7 @@ static void on_system(const json_t *msg) {
 	else if (!strcmp(type, "noetty_output")) on_output(msg);
 	else if (!strcmp(type, "noetty_cut")) on_cut();
 	else if (!strcmp(type, "noetty_refused")) on_refused(msg);
+	else if (!strcmp(type, "noetty_cancelled")) on_cancelled(str(msg, "prompt"));
 	else if (!strcmp(type, "noetty_taken")) prompt_taken(str(msg, "prompt"));
 	else if (!strcmp(type, "noetty_prompt")) {
 		show_prompt_text(str(msg, "content"));
@@ -934,6 +965,7 @@ static void help(void) {
 		"/full          show everything of a tool while it happens, or a summary\n"
 		"/image [FILE]  put an image in the prompt, from the clipboard without FILE\n"
 		"               (or ctrl-v, or drop the file on the terminal)\n"
+		"/cancel [N]    cancel a prompt that is waiting, the last one or number N\n"
 		"/quit          or ctrl-d\n"
 		"Other commands go to noeta, the tab key completes them (and filenames).\n"
 		"You can send a prompt while the model is busy, it reads that when it is ready\n"
@@ -967,7 +999,8 @@ static void user_line(const char *line) {
 		st.full = !st.full;
 		ui_printf(PLAIN, "tools are shown %s\n", st.full?"completely, while they work":
 				"when they are ready, long texts are cut off");
-	} else if ((arg = command(line, "/image"))) {
+	} else if ((arg = command(line, "/cancel"))) cancel_prompt(arg);
+	else if ((arg = command(line, "/image"))) {
 		int n = *arg?images_add_file(arg):images_add_clipboard();
 		char *s = easprintf("[Image #%d] ", n);
 		if (n) ui_insert(s);

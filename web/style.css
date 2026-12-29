@@ -161,7 +161,9 @@ footer { border-top: 1px solid var(--line); padding: .5rem .9rem .4rem; }
 #state.busy { color: var(--accent); }
 #net { font-variant-numeric: tabular-nums; }
 #net.stalled { color: var(--red); }
-#waiting div { color: var(--dim); font-size: .88rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding-bottom: .2rem; }
+#waiting div { display: flex; align-items: center; gap: .6rem; color: var(--dim); font-size: .88rem; padding-bottom: .25rem; }
+#waiting span { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#waiting button { flex: none; font-size: inherit; padding: 0 .5rem; }
 #images { display: flex; gap: .5rem; flex-wrap: wrap; }
 #images div { position: relative; margin-bottom: .4rem; }
 #images img { height: 4.5rem; margin: 0; }
