@@ -1,0 +1,80 @@
+// The web pages in a real browser, against noeweb with the real noeta and mock.py.
+// usage: node web.js NOEWEB NOETA [PICTURES]   (needs playwright and a chrome)
+"use strict";
+const { chromium } = require("playwright"), { spawn, execFileSync } = require("child_process");
+const fs = require("fs"), os = require("os"), path = require("path"), net = require("net");
+const [noeweb, noeta, pictures] = process.argv.slice(2);
+const tmp = fs.mkdtempSync(os.tmpdir() + "/noeweb-test-");
+let failed = 0;
+const check = (name, ok) => { failed += !ok; console.log(ok?"ok  ":"FAIL", name); };
+const port = () => new Promise(r => { const s = net.createServer().listen(0, "127.0.0.1", () => { const p = s.address().port; s.close(() => r(p)); }); });
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+(async () => {
+	for (const d of ["home", "work", "other"]) fs.mkdirSync(`${tmp}/${d}`);
+	const mockPort = await port(), webPort = await port();
+	const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(NOETA|XDG)/.test(k)));
+	Object.assign(env, { HOME: tmp + "/home", NOETA_API_KEY: "k", NOETA_MODEL: "claude-sonnet-5-5", NOETA_BASE_URL: `http://127.0.0.1:${mockPort}` });
+	const mock = spawn("python3", [__dirname + "/mock.py", mockPort, tmp + "/mock.log"], { stdio: "ignore" });
+	const start = () => spawn(noeweb, ["-p", webPort, "-n", noeta, "--permission-mode", "default"], { env, stdio: "inherit" });
+	let web = start();
+	await sleep(700);
+	const url = execFileSync(noeweb, ["-p", webPort, "-u"], { env }).toString().trim();
+	const browser = await chromium.launch({ executablePath: process.env.CHROME || "/usr/bin/google-chrome", args: ["--no-sandbox"] });
+	const context = await browser.newContext({ viewport: { width: 1200, height: 800 } }), page = await context.newPage();
+	const errors = [];
+	page.on("pageerror", e => errors.push(e.message));
+	page.on("console", m => { if (m.type() === "error") errors.push(m.text()); });
+	page.on("dialog", d => d.accept());
+	const see = async (text, where = "#talk") => { try { await page.locator(where).getByText(text).last().waitFor({ timeout: 15000 }); return true; } catch { return false; } };
+	const state = async text => { try { await page.waitForFunction(t => document.getElementById("state").textContent === t, text, { timeout: 15000 }); return true; } catch { console.log("   state is", await page.textContent("#state")); return false; } };
+	const picture = async name => { if (pictures) await page.screenshot({ path: `${pictures}/${name}.png` }); };
+	const say = async text => { await page.fill("#prompt", text); await page.press("#prompt", "Enter"); };
+	const call = calls => "CALL " + JSON.stringify(calls);
+	const startIn = async dir => { await page.click("#new"); await page.fill("#new-cwd", dir); await page.click("#new-form button.primary"); };
+	try {
+		await page.goto(url);
+		check("the key is not left in the address", page.url() === `http://127.0.0.1:${webPort}/`);
+		await picture("empty");
+		await startIn("/does/not/exist"); check("a directory that is not there", await see("No such file", "#new-error")); await page.click("#new-cancel");
+		await startIn(tmp + "/work"); check("start", await state("ready"));
+		await say("MARKDOWN"); check("an answer", await state("busy") && await state("ready") && await page.locator("#talk .answer h1, #talk .answer h2, #talk .answer strong, #talk .answer table").count() > 0); await picture("markdown");
+		await say(call([["Write", { file_path: tmp + "/work/a.txt", content: "one\ntwo\n<img src=x onerror=alert(1)>\n" }]]));
+		check("a question", await see("Allow", "#asks") && (await page.textContent("#asks pre.old, #asks .body")).includes("<img src=x")); await picture("question");
+		check("  is in the list", await see("question", "#running")); await page.click("#asks button.primary");
+		check("  and allowed", await see("The tool said") && await state("ready") && fs.existsSync(tmp + "/work/a.txt"));
+		await page.selectOption("#mode", "bypassPermissions"); await sleep(500);
+		await page.selectOption("#show-tools", "full"); await say(call([["Bash", { command: "for i in 1 2 3; do echo out$i; sleep 1; done" }], ["Edit", { file_path: tmp + "/work/a.txt", old_string: "two", new_string: "zwei\ndrei" }]]));
+		check("output while the command runs", await see("out1") && !(await page.textContent("#talk .tool:last-of-type")).includes("out3")); await state("ready");
+		check("  complete, and once", (await page.locator("#talk .tool .result pre", { hasText: "out1" }).allTextContents()).join().trim() === "out1\nout2\nout3"); await picture("tools");
+		await page.selectOption("#show-tools", "off"); check("tools off", await page.locator("#talk .tool:visible").count() === 0);
+		await page.fill("#find", "out2"); check("  then they are not searched", await page.textContent("#found") === "none");
+		await page.selectOption("#show-tools", "short"); check("search", /^(\d+)\/\1$/.test(await page.textContent("#found"))); await page.press("#find", "Enter");
+		check("  opens the tool", await page.locator("#talk .tool[open]").count() >= 1); await picture("search"); await page.fill("#find", "");
+		await say("SECTIONS"); await state("busy"); await state("ready");
+		const thoughts = await page.locator("#talk .thinking:visible").count(); await page.uncheck("#show-thinking"); check("thinking on and off", thoughts > 0 && await page.locator("#talk .thinking:visible").count() === 0); await page.check("#show-thinking");
+		// two at the same time
+		await say(call([["Bash", { command: "sleep 4; echo slow" }]])); await state("busy");
+		await startIn(tmp + "/other"); await state("ready"); await say("hello"); check("a second one, while the first is busy", await see("the mock.") && await see("busy", "#running")); await picture("two");
+		await page.reload(); check("load again", await see("the mock.") && await state("ready"));
+		await page.locator("#running .session", { hasText: "MARKDOWN" }).click(); check("back to the first", await page.waitForFunction(() => /slow\s*$/m.test([...document.querySelectorAll("#talk .result")].map(e => e.textContent).join("\n")), null, { timeout: 15000 }).then(() => true, () => false) && await state("ready"));
+		await say("STEPS"); await state("busy"); await say("STEERED one more thing"); check("  it waits, and is read", await see("I read your message in between")); await state("ready"); check("a prompt while it is busy", await page.locator("#talk .prompt", { hasText: "one more thing" }).count() === 1 && await page.locator("#waiting div").count() === 0);
+		await page.evaluate(() => { const d = new DataTransfer(), png = Uint8Array.from(atob("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="), c => c.charCodeAt()); d.items.add(new File([png], "a.png", { type: "image/png" })); document.getElementById("prompt").dispatchEvent(new ClipboardEvent("paste", { clipboardData: d, bubbles: true, cancelable: true })); });
+		await page.locator("#images img").waitFor(); await say("what is this"); check("an image", await page.locator("#talk .prompt img").waitFor({ timeout: 9000 }).then(() => true, () => false)); await state("ready");
+		await say("/cost"); check("/cost", await see("$"));
+		const before = await page.locator("#talk .item.prompt").count();
+		web.kill("SIGTERM"); await new Promise(r => web.on("exit", r)); check("no connection", await page.locator("#offline:visible").waitFor({ timeout: 8000 }).then(() => true, () => false));
+		web = start(); check("noeweb started again", await see("not running anymore")); await page.getByRole("button", { name: "Continue" }).last().click();
+		check("continue", await see("Continued, the last prompt") && await state("ready") && await page.locator("#talk .item.prompt").count() === before);
+		await say("again"); await see("the mock."); await state("ready"); check("stays at the newest", await page.locator("#down").isHidden());
+		await page.setViewportSize({ width: 390, height: 780 }); await sleep(300); await picture("phone"); await page.click("#menu"); await sleep(300); await picture("phone-list"); await page.locator("#shade").click({ position: { x: 380, y: 400 } });
+		check("fits on a phone", await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+		await page.setViewportSize({ width: 1200, height: 800 }); await page.emulateMedia({ colorScheme: "dark" }); await picture("dark");
+		await page.click("#close"); check("close", await see("This conversation is stopped") && await see("ready", "#running") === false);
+		await page.click("#logout"); check("log out", await see("You are logged out", "main")); await page.goto(`http://127.0.0.1:${webPort}/`); check("  then the key is needed", (await page.textContent("body")).includes("noeweb -u"));
+		check("no errors in the pages " + JSON.stringify(errors.filter(e => !/ERR_|403/.test(e))), !errors.some(e => !/ERR_|403|409/.test(e)));
+	} catch (e) { check(e.stack, false); await picture("failed"); }
+	await browser.close(); web.kill("SIGTERM"); mock.kill();
+	console.log(failed?`FAILED: ${failed}`:"all ok", tmp);
+	process.exit(failed?1:0);
+})();

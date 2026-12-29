@@ -20,8 +20,13 @@
 #ifndef NOETTY_SESSIONS_H
 #define NOETTY_SESSIONS_H 1
 
+#include <jansson.h>
+
 /* print every session that has a log in logdir, the last one used at the end */
 void sessions_list(const char *logdir);
+
+/* the same as an array of {id, cwd, title, used}, the last one used first */
+json_t *sessions_json(const char *logdir);
 
 /* If there are sessions in the directory cwd, ask the user which one to
  * continue. Returns its id, or NULL for a new one. For use before ui_init() */

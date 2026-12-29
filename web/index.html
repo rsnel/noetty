@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
+<title>noeweb</title>
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css">
+<script src="markdown.js" defer></script>
+<script src="app.js" defer></script>
+</head>
+<body>
+<nav id="side" aria-label="Conversations">
+	<div class="side-head">
+		<strong>noeweb</strong>
+		<button id="new" class="primary">New</button>
+	</div>
+	<input id="filter" type="search" placeholder="Filter by directory or first prompt" aria-label="Filter conversations">
+	<div id="lists">
+		<h2 id="running-head" hidden>Running</h2>
+		<ul id="running"></ul>
+		<h2 id="earlier-head" hidden>Earlier</h2>
+		<ul id="earlier"></ul>
+		<p id="no-sessions" class="dim" hidden>No conversations yet.</p>
+	</div>
+	<div class="side-foot">
+		<span id="user" class="dim"></span>
+		<button id="logout">Log out</button>
+	</div>
+</nav>
+<div id="shade" hidden></div>
+<main>
+	<header>
+		<button id="menu" aria-label="Show conversations" aria-expanded="false">☰</button>
+		<div class="where">
+			<div id="title">noeweb</div>
+			<div id="cwd" class="dim"></div>
+		</div>
+		<div class="tools">
+			<div class="find" role="search">
+				<input id="find" type="search" placeholder="Search" aria-label="Search in this conversation">
+				<span id="found" class="dim" aria-live="polite"></span>
+				<button id="find-up" aria-label="Previous match" hidden>↑</button>
+				<button id="find-down" aria-label="Next match" hidden>↓</button>
+			</div>
+			<label class="check"><input id="show-thinking" type="checkbox"> Thinking</label>
+			<label>Tools <select id="show-tools">
+				<option value="off">off</option>
+				<option value="short">short</option>
+				<option value="full">full</option>
+			</select></label>
+			<button id="close" title="Stop the program behind this conversation, you can continue it later" hidden>Close</button>
+		</div>
+	</header>
+	<div id="offline" class="bar" role="status" hidden>No connection with noeweb, trying again…</div>
+	<div class="view">
+	<div id="scroll" tabindex="-1">
+		<div id="empty">
+			<h1>Start or continue a conversation</h1>
+			<p>Choose one on the left, or start a new one in a directory on this computer. They go on when you close this page.</p>
+			<button id="new2" class="primary">New conversation</button>
+		</div>
+		<div id="talk"></div>
+	</div>
+	<button id="down" hidden>↓ Newest</button>
+	</div>
+	<footer hidden>
+		<div id="waiting"></div>
+		<div id="asks"></div>
+		<div id="images"></div>
+		<div id="commands" role="listbox" aria-label="Commands" hidden></div>
+		<form id="form">
+			<button type="button" id="attach" aria-label="Add images" title="Add images, you can also paste or drop them">＋</button>
+			<input id="files" type="file" accept="image/png,image/jpeg,image/gif,image/webp" multiple hidden>
+			<textarea id="prompt" rows="1" placeholder="Write a prompt" aria-label="Prompt"></textarea>
+			<button type="button" id="stop" hidden>Interrupt</button>
+			<button id="send" class="primary">Send</button>
+		</form>
+		<div id="status">
+			<span id="state"></span>
+			<span id="net"></span>
+			<button type="button" id="model" title="Use another model"></button>
+			<select id="mode" aria-label="Permission mode">
+				<option>default</option>
+				<option>acceptEdits</option>
+				<option>plan</option>
+				<option>auto</option>
+				<option>dontAsk</option>
+				<option>bypassPermissions</option>
+			</select>
+			<button type="button" id="context" title="What fills the context"></button>
+			<button type="button" id="cost" title="What this conversation cost"></button>
+		</div>
+	</footer>
+</main>
+
+<dialog id="new-dialog">
+	<form method="dialog" id="new-form">
+		<h1>New conversation</h1>
+		<label>Directory
+			<input id="new-cwd" list="dirs" autocomplete="off" autocapitalize="off" spellcheck="false" required>
+		</label>
+		<datalist id="dirs"></datalist>
+		<div id="recent"></div>
+		<div class="row">
+			<label>Model <input id="new-model" placeholder="as configured" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
+			<label>Permissions <select id="new-mode">
+				<option value="">as configured</option>
+				<option>default</option>
+				<option>acceptEdits</option>
+				<option>plan</option>
+				<option>auto</option>
+				<option>dontAsk</option>
+				<option>bypassPermissions</option>
+			</select></label>
+		</div>
+		<p id="new-error" class="error" role="alert"></p>
+		<div class="buttons">
+			<button type="button" id="new-cancel">Cancel</button>
+			<button class="primary">Start</button>
+		</div>
+	</form>
+</dialog>
+<dialog id="model-dialog">
+	<form method="dialog" id="model-form">
+		<h1>Model</h1>
+		<label>Name <input id="model-name" list="models" autocomplete="off" autocapitalize="off" spellcheck="false" required></label>
+		<datalist id="models"></datalist>
+		<div class="buttons">
+			<button type="button" id="model-cancel">Cancel</button>
+			<button class="primary">Use this model</button>
+		</div>
+	</form>
+</dialog>
+<noscript>noeweb needs JavaScript.</noscript>
+</body>
+</html>

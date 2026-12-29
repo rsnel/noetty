@@ -198,6 +198,24 @@ static session_t **load_sessions(const char *logdir, int *count) {
 	return list;
 }
 
+json_t *sessions_json(const char *logdir) {
+	json_t *all = json_array();
+	int count;
+	session_t **list = load_sessions(logdir, &count);
+
+	while (count--) {
+		session_t *s = list[count];
+		char *text = ui_one_line(s->prompt, PIPE_WIDTH);
+		json_array_append_new(all, json_pack("{ss,ss,ss,sI}", "id", s->id, "cwd", s->cwd?s->cwd:"",
+					"title", text, "used", (json_int_t)s->used));
+		free(text);
+		session_free(s);
+	}
+	free(list);
+
+	return all;
+}
+
 static int screen_width(void) {
 	struct winsize w;
 

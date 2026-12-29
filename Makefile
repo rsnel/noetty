@@ -5,15 +5,21 @@ LDLIBS = -lcurl -ljansson -lreadline
 PREFIX ?= /usr/local
 BINDIR ?= $(PREFIX)/bin
 
-objs := noetty.o engine.o args.o calls.o mcp.o images.o ui.o md.o proxy.o sse.o sessions.o buf.o verbose.o steer_py.o
+# in both programs
+shared := engine.o calls.o mcp.o ui.o proxy.o sse.o sessions.o buf.o verbose.o steer_py.o
+objs := noetty.o args.o images.o md.o $(shared)
+webobjs := noeweb.o talk.o worker.o http.o web_files.o $(shared)
+web := $(wildcard web/*)
 
 .PHONY: all clean install check check-resize
 
-all: noetty
+all: noetty noeweb
 
 noetty: $(objs)
 
-$(objs): $(wildcard *.h) Makefile
+noeweb: $(webobjs)
+
+$(objs) $(webobjs): $(wildcard *.h) Makefile
 
 # the plugin for noeta, compiled in
 steer_py.c: steer.py Makefile
@@ -21,17 +27,25 @@ steer_py.c: steer.py Makefile
 		sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/^/"/' -e 's/$$/\\n"/' $<; \
 		echo ';'; echo 'const size_t steer_py_len = sizeof(steer_py) - 1;' ) > $@
 
+# the web pages too: web/app.js is web_app_js
+web_files.c: $(web) Makefile
+	( echo '#include <stddef.h>'; for f in $(web); do \
+		n=web_$$(basename $$f | tr . _); echo "const char $$n[] ="; \
+		sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/?/\\?/g' \
+			-e 's/^/"/' -e 's/$$/\\n"/' $$f; \
+		echo ';'; echo "const size_t $${n}_len = sizeof($$n) - 1;"; done ) > $@
+
 sse_test: test/sse_test.o sse.o buf.o verbose.o
 	$(CC) $(LDFLAGS) -o $@ $^ -ljansson
 
 md_test: test/md_test.o md.o buf.o verbose.o
 	$(CC) $(LDFLAGS) -o $@ $^
 
-install: noetty
+install: noetty noeweb
 	install -D noetty $(DESTDIR)$(BINDIR)/noetty
 
 clean:
-	rm -f noetty md_test sse_test steer_py.c $(objs) test/*.o
+	rm -f noetty noeweb md_test sse_test steer_py.c web_files.c $(objs) $(webobjs) test/*.o
 
 # needs python3 and noeta, but no model
 NOETA ?= noeta
