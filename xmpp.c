@@ -135,6 +135,10 @@ void xmpp_config_free(xmpp_config_t *c) {
 
 #ifndef HAVE_STROPHE
 
+int xmpp_possible(void) {
+	return 0;
+}
+
 int xmpp_serve(const char *config) {
 	FATAL("this noeweb is compiled without libstrophe, it cannot use %s", config);
 }
@@ -595,7 +599,8 @@ static void on_connection(xmpp_conn_t *conn, xmpp_conn_event_t event, int error,
 
 	if (event != XMPP_CONN_CONNECT) {
 		char *text = stream_error && stream_error->text?estrdup(stream_error->text):
-			error?estrdup(strerror(error)):estrdup(x.online?"the connection is closed":
+			error > 0?estrdup(strerror(error)):
+			error?estrdup("cannot reach the server, or it closed the connection"):estrdup(x.online?"the connection is closed":
 					"cannot log in, is the password right?");
 		x.online = 0;
 		x.gone = 1;
@@ -631,9 +636,17 @@ static int on_socket(xmpp_conn_t *conn, void *sock) {
 	return xmpp_sockopt_cb_keepalive(conn, sock);
 }
 
-/* only for the insecure option, which is only for this computer */
-static int any_certificate(const xmpp_tlscert_t *cert, const char *errormsg) {
-	return 1;
+/* Something is wrong with the certificate of the server. libstrophe 0.13 crashes
+ * after it refuses one, so we stop here; noeweb starts us again later */
+static int on_bad_certificate(const xmpp_tlscert_t *cert, const char *errormsg) {
+	char *text;
+
+	// this option is only possible for a server on this computer
+	if (x.config->insecure) return 1;
+	text = easprintf("the certificate of the server is not trusted: %s (see cafile in the "
+			"configuration)", errormsg?errormsg:"unknown reason");
+	tell(json_pack("{ss,ss}", "type", "offline", "text", text));
+	_exit(1);
 }
 
 static void open_connection(void) {
@@ -649,7 +662,7 @@ static void open_connection(void) {
 	xmpp_conn_set_pass(x.conn, x.config->password);
 	xmpp_conn_set_sockopt_callback(x.conn, on_socket);
 	if (x.config->cafile) xmpp_conn_set_cafile(x.conn, x.config->cafile);
-	if (x.config->insecure) xmpp_conn_set_certfail_handler(x.conn, any_certificate);
+	xmpp_conn_set_certfail_handler(x.conn, on_bad_certificate);
 	if (xmpp_connect_client(x.conn, x.config->host, x.config->port, on_connection, NULL) != XMPP_EOK) {
 		x.gone = 1;
 		tell(json_pack("{ss,ss}", "type", "offline", "text", "cannot connect"));
@@ -709,6 +722,10 @@ static int read_commands(void) {
 		buf_consume(&x.in, len + 1);
 	}
 
+	return 1;
+}
+
+int xmpp_possible(void) {
 	return 1;
 }
 

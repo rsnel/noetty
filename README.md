@@ -7,6 +7,7 @@ middle click paste and the scrollback work as in the shell. Everything that
 goes to and comes from the model is logged.
 
     apt install build-essential libcurl4-openssl-dev libjansson-dev libreadline-dev
+    apt install libstrophe-dev      # optional, for noeweb in XMPP group chats
     uv tool install noeta       # without [tui]
     make && make install
     noetty                      # noetty -h for the options, /help inside
@@ -66,6 +67,47 @@ with `/noeweb/` and `/noeweb/api/logout` in the two `<Location>` blocks.
 closed, so the button replaces it with a dummy login, and the browser asks again.
 Apache has to let `/api/logout` through without a login for that, and `AuthName` must
 be `noeweb` (or what you give with `-r`). Conversations go on after you log out.
+
+## noeweb in XMPP group chats
+
+noeweb can also be used from an XMPP client, like Conversations on a phone. It needs
+an account of its own on your server (`prosodyctl adduser noeta@example.com`), group
+chats on the server (in Prosody: `Component "conference.example.com" "muc"`) and
+`libstrophe-dev` when you compile it. Copy `deploy/xmpp.conf` to
+`~/.config/noeweb/xmpp.conf`, fill it in, `chmod 600` it and start noeweb again.
+
+It invites you to a group chat **to manage**, there you can write:
+
+    list                          the conversations, list TEXT finds older ones
+    new ~/src/thing fix the tests a new one in that directory, with a first prompt
+    open 3                        a group chat for number 3 of the list
+    close 3                       stop its program
+    forget 3                      remove its group chat, not the conversation
+
+**Each conversation has a group chat** of its own. What you write there goes to the
+model. If the conversation was stopped, that continues it. A new conversation on the
+web page gets a group chat too (`web_rooms = no` if you don't want that), and you can
+use both at the same time.
+
+- Permission: answer *yes*, *always*, or *no* with a reason. Only exactly that, other
+  text is not an answer. The question shows the complete call.
+- `/stop`, `/cancel`, `/model`, `/mode`, `/context`, `/cost`, `/close`. `/help` lists
+  them. Other commands go to noeta, like `/compact`.
+- `/tools off`, `short` (default: a line for each, together with the next text) or
+  `full`, and `/thinking on`. "Typing" means that it is busy.
+- You can send images, if your server has an upload service.
+- What you write while noeweb is not running is lost.
+
+**Encryption**: noeweb can't do OMEMO. Conversations may choose OMEMO for a private
+group chat, then tap the lock and choose unencrypted. noeweb tells you if it gets
+something that it can't read. The connections to the server use TLS, but the server
+(and its archive, if you have `muc_mam`) can read everything.
+
+**Who can use it**: only those that you give as `owner`. noeweb looks at the real
+address that the server gives for each message, not at the name in the chat, and only
+at messages that arrive now. The group chats are only for members and not listed. So
+who has your XMPP account or your server can run commands as you, like with the web
+page. In a group chat with Permission mode `bypassPermissions` nothing is asked.
 
 ## The log
 

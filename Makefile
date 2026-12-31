@@ -9,7 +9,7 @@ BINDIR ?= $(PREFIX)/bin
 shared := engine.o images.o calls.o mcp.o ui.o proxy.o sse.o sessions.o buf.o verbose.o steer_py.o
 objs := noetty.o args.o md.o $(shared)
 # XMPP is optional, it needs libstrophe-dev
-ifneq ($(shell pkg-config --exists libstrophe && echo yes),)
+ifneq ($(shell pkg-config --atleast-version=0.12 libstrophe && echo yes),)
 xmpp.o: CPPFLAGS += -DHAVE_STROPHE $(shell pkg-config --cflags libstrophe)
 XMPP_LIBS := $(shell pkg-config --libs libstrophe)
 endif

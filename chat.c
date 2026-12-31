@@ -1123,6 +1123,8 @@ static void stopped(void) {
 
 void chat_init(const char *config, const char *state, const char *logdir) {
 	if (!(c.config = xmpp_config_read(config))) return;
+	if (!xmpp_possible()) FATAL("there is a %s, but this noeweb is compiled without libstrophe: install "
+			"libstrophe-dev and do make clean and make", config);
 	c.path = realpath(config, NULL);
 	c.logdir = logdir;
 	c.store = easprintf("%s/xmpp-rooms.json", state);

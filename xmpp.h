@@ -41,6 +41,9 @@ xmpp_config_t *xmpp_config_read(const char *path);
 
 void xmpp_config_free(xmpp_config_t*);
 
+/* is this compiled with libstrophe? */
+int xmpp_possible(void);
+
 /* Be connected, in a process of our own. Commands are JSON on stdin, one per line:
  *
  * {"do":"join","room":JID,"name":...,"subject":...}	makes it if it is not there
