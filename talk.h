@@ -39,6 +39,9 @@ extern const char *talk_exec, *talk_logdir;
 extern char **talk_args;	// for the worker, ends with NULL
 extern void (*talk_changed)(void);	// something in the list
 
+/* called for every message, also our own, after we handled it */
+extern void (*talk_event)(talk_t*, const json_t *msg);
+
 /* resume can be NULL; returns NULL if it did not work, then errno tells why */
 talk_t *talk_start(const char *cwd, const char *resume, const char *model, const char *mode);
 
@@ -49,6 +52,17 @@ const char *talk_key(const talk_t*);
 
 /* {key, id, cwd, title, busy, asks, ended, used} of each */
 json_t *talk_list(void);
+
+const char *talk_id(const talk_t*);	// of the session, "" if it is not known yet
+const char *talk_cwd(const talk_t*);
+const char *talk_title(const talk_t*);	// or ""
+int talk_is_replaying(const talk_t*);	// what comes is from before
+int talk_is_busy(const talk_t*);	// and not waiting for an answer
+int talk_is_ended(const talk_t*);	// or it will
+int talk_was_resumed(const talk_t*);	// it is an older session
+
+/* the oldest question that waits for an answer, or NULL */
+const json_t *talk_question(const talk_t*);
 
 /* These return NULL, or what is wrong */
 const char *talk_prompt(talk_t*, json_t *content);

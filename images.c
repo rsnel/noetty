@@ -257,6 +257,21 @@ void images_add_blocks(json_t *list, const char *text) {
 	}
 }
 
+json_t *images_block(const char *data, size_t len) {
+	const char *type = image_type(data, len);
+	char *s;
+	json_t *j;
+	size_t n;
+
+	if (!type) return NULL;
+	s = base64(data, len, &n);
+	j = json_pack("{ss,s{ss,ss,ss%}}", "type", "image", "source", "type", "base64",
+			"media_type", type, "data", s, n);
+	free(s);
+
+	return j;
+}
+
 void images_free(void) {
 	for (int i = 0; i < MAX_KEEP; i++) free(images.list[i].base64);
 	memset(&images, 0, sizeof(images));

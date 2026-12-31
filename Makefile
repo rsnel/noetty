@@ -6,17 +6,23 @@ PREFIX ?= /usr/local
 BINDIR ?= $(PREFIX)/bin
 
 # in both programs
-shared := engine.o calls.o mcp.o ui.o proxy.o sse.o sessions.o buf.o verbose.o steer_py.o
-objs := noetty.o args.o images.o md.o $(shared)
-webobjs := noeweb.o talk.o worker.o http.o web_files.o $(shared)
+shared := engine.o images.o calls.o mcp.o ui.o proxy.o sse.o sessions.o buf.o verbose.o steer_py.o
+objs := noetty.o args.o md.o $(shared)
+# XMPP is optional, it needs libstrophe-dev
+ifneq ($(shell pkg-config --exists libstrophe && echo yes),)
+xmpp.o: CPPFLAGS += -DHAVE_STROPHE $(shell pkg-config --cflags libstrophe)
+XMPP_LIBS := $(shell pkg-config --libs libstrophe)
+endif
+webobjs := noeweb.o talk.o worker.o http.o chat.o xmpp.o web_files.o $(shared)
 web := $(wildcard web/*)
 
-.PHONY: all clean install check check-resize check-browser
+.PHONY: all clean install check check-resize check-browser check-xmpp
 
 all: noetty noeweb
 
 noetty: $(objs)
 
+noeweb: LDLIBS += $(XMPP_LIBS)
 noeweb: $(webobjs)
 
 $(objs) $(webobjs): $(wildcard *.h) Makefile
@@ -63,3 +69,7 @@ check-resize: noetty
 # needs node, playwright and chrome
 check-browser: noetty noeweb
 	node test/web.js $(CURDIR)/noeweb $(NOETA)
+
+# needs prosody, openssl and python3-slixmpp
+check-xmpp: noetty noeweb
+	python3 test/xmpp_test.py $(CURDIR)/noetty $(CURDIR)/noeweb $(NOETA)

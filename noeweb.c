@@ -31,6 +31,7 @@
 #include <jansson.h>
 #include "verbose.h"
 #include "buf.h"
+#include "chat.h"
 #include "engine.h"
 #include "http.h"
 #include "mcp.h"
@@ -38,6 +39,7 @@
 #include "sessions.h"
 #include "talk.h"
 #include "worker.h"
+#include "xmpp.h"
 
 #define PORT		8420
 #define IDLE		60	// minutes
@@ -388,14 +390,15 @@ static void loop(int idle) {
 	time_t alive = time(NULL);
 
 	while (1) {
-		size_t nt = talk_count(), nh = http_count();
-		struct pollfd *p = ecalloc(nt + nh + 1, sizeof(*p));
+		size_t nc = chat_count(), nt = talk_count(), nh = http_count(), n = 1 + nc + nt + nh;
+		struct pollfd *p = ecalloc(n, sizeof(*p));
 		char sig;
 
 		p[0] = (struct pollfd){ .fd = sigpipe[0], .events = POLLIN };
-		talk_before(p + 1);
-		http_before(p + 1 + nt);
-		if (poll(p, nt + nh + 1, ALIVE_TIME*1000) < 0) {
+		chat_before(p + 1);
+		talk_before(p + 1 + nc);
+		http_before(p + 1 + nc + nt);
+		if (poll(p, n, ALIVE_TIME*1000) < 0) {
 			if (errno != EINTR) FATAL_errno("poll()");
 			free(p);
 			continue;
@@ -404,8 +407,10 @@ static void loop(int idle) {
 			free(p);
 			return;
 		}
-		talk_after(p + 1);
-		http_after(p + 1 + nt);
+		// these can start conversations, that must be after talk_after()
+		talk_after(p + 1 + nc);
+		chat_after(p + 1);
+		http_after(p + 1 + nc + nt);
 		free(p);
 		if (time(NULL) - alive >= ALIVE_TIME) {
 			alive = time(NULL);
@@ -424,7 +429,8 @@ static void loop(int idle) {
 }
 
 static void usage(void) {
-	printf("usage: %s [-p PORT] [-n NOETA] [-L LOGDIR] [-t MINUTES] [-M] [-R] [options of noeta]\n"
+	printf("usage: %s [-p PORT] [-n NOETA] [-L LOGDIR] [-t MINUTES] [-x FILE] [-M] [-R]\n"
+		"              [options of noeta]\n"
 		"       %s [-p PORT] -u\n\n"
 		"  -p PORT     listen on this port of 127.0.0.1 (default: %d)\n"
 		"  -n NOETA    the noeta program (default: noeta)\n"
@@ -434,6 +440,7 @@ static void usage(void) {
 		"  -M          do not let the agent search the logs\n"
 		"  -R          log a reply as it arrived, in pieces\n"
 		"  -r REALM    the AuthName of the web server in front of this (default: noeweb)\n"
+		"  -x FILE     the account for XMPP (default: ~/.config/noeweb/xmpp.conf, if it is there)\n"
 		"  -u          print the address to open in a browser on this computer\n"
 		"  -k          print the key for a web server in front of this\n"
 		"  -h          this text\n\n"
@@ -445,7 +452,7 @@ int main(int argc, char **argv) {
 	struct sigaction sa = { .sa_handler = on_signal, .sa_flags = SA_RESTART };
 	engine_options_t o = { .noeta = "noeta", .search = 1 };
 	int i, worker = 0, idle = IDLE, print = 0, own;
-	char *state, *self;
+	char *state, *self, *xmpp = NULL;
 
 	verbose_init(argv[0]);
 	for (i = 1; i < argc; i++) {
@@ -460,6 +467,8 @@ int main(int argc, char **argv) {
 		else if (!strcmp(argv[i], "-M")) o.search = 0;
 		else if (!strcmp(argv[i], "-R")) proxy_raw = 1;
 		else if (!strcmp(argv[i], "-u") || !strcmp(argv[i], "-k")) print = argv[i][1];
+		else if (!strcmp(argv[i], "-x") && i + 1 < argc) xmpp = estrdup(argv[++i]);
+		else if (!strcmp(argv[i], "--xmpp") && i + 1 < argc) return xmpp_serve(argv[i+1]);
 		else if (!strcmp(argv[i], "--mcp") && i + 1 < argc) return mcp_serve(argv[i+1]);
 		// from talk_start()
 		else if (!strcmp(argv[i], "--worker") && i + 1 < argc) {
@@ -493,6 +502,7 @@ int main(int argc, char **argv) {
 	if (!(w.logdir = realpath(o.logdir?o.logdir:state, NULL))) FATAL_errno("%s", o.logdir);
 	talk_exec = self;
 	talk_changed = on_changed;
+	talk_event = chat_event;
 	talk_args = ecalloc(argc + 8, sizeof(*talk_args));
 	i = 0;
 	talk_args[i++] = "-L";
@@ -518,8 +528,14 @@ int main(int argc, char **argv) {
 	else printf("listening on 127.0.0.1:%d, see %s -u\n", w.port, exec_name);
 	fflush(stdout);
 
+	if (!xmpp) xmpp = xmpp_config_path();
+	else if (access(xmpp, R_OK)) FATAL_errno("%s", xmpp);
+	chat_init(xmpp, state, w.logdir);
+	free(xmpp);
+
 	loop(idle);
 	talk_free();
+	chat_free();
 	http_free();
 	if (strchr(o.noeta, '/')) free(talk_args[3]);
 	free(talk_args);

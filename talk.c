@@ -71,7 +71,7 @@ struct talk_s {
 	buf_t to, from, errs;
 	size_t scanned;		// of from
 	char *id, *cwd, *title;
-	int busy, replaying, ended, stopping;
+	int busy, replaying, ended, stopping, resumed;
 	time_t used;
 	double cost_since;
 	unsigned long nevent, nrequest;
@@ -83,6 +83,7 @@ struct talk_s {
 const char *talk_exec, *talk_logdir;
 char **talk_args;
 void (*talk_changed)(void);
+void (*talk_event)(talk_t*, const json_t*);
 
 static talk_t *talks;
 static watcher_t *watchers;
@@ -152,8 +153,11 @@ static void add_event(talk_t *t, kind_t kind, const char *call, const char *data
 static void add_json(talk_t *t, json_t *j) {
 	char *s = j?json_dumps(j, JSON_COMPACT):NULL;
 
+	if (s) {
+		add_event(t, KEEP, NULL, s, strlen(s));
+		(*talk_event)(t, j);
+	}
 	json_decref(j);
-	if (s) add_event(t, KEEP, NULL, s, strlen(s));
 	free(s);
 }
 
@@ -295,6 +299,7 @@ static void on_line(talk_t *t, const char *line, size_t len) {
 	} else if (!strcmp(type, "control_request")) on_ask(t, msg);
 	else if (!strcmp(type, "system")) on_system(t, msg);
 	add_event(t, kind, call, line, len);
+	if (kind != PIECE) (*talk_event)(t, msg);
 out:
 	json_decref(msg);
 }
@@ -426,6 +431,7 @@ talk_t *talk_start(const char *cwd, const char *resume, const char *model, const
 	for (int i = 0; i < 8; i++) sprintf(t->key + 2*i, "%02x", r[i]);
 	t->cwd = estrdup(cwd);
 	t->id = estrdup(resume?resume:"");
+	t->resumed = resume != NULL;
 	t->used = time(NULL);
 	for (tp = &talks; *tp; tp = &(*tp)->next);
 	*tp = t;
@@ -445,6 +451,38 @@ talk_t *talk_find(const char *key) {
 
 const char *talk_key(const talk_t *t) {
 	return t->key;
+}
+
+const char *talk_id(const talk_t *t) {
+	return t->id;
+}
+
+const char *talk_cwd(const talk_t *t) {
+	return t->cwd;
+}
+
+const char *talk_title(const talk_t *t) {
+	return t->title?t->title:"";
+}
+
+int talk_is_replaying(const talk_t *t) {
+	return t->replaying;
+}
+
+int talk_is_busy(const talk_t *t) {
+	return t->busy && !t->asks;
+}
+
+int talk_is_ended(const talk_t *t) {
+	return t->ended || t->stopping;
+}
+
+int talk_was_resumed(const talk_t *t) {
+	return t->resumed;
+}
+
+const json_t *talk_question(const talk_t *t) {
+	return t->asks?t->asks->msg:NULL;
 }
 
 json_t *talk_list(void) {

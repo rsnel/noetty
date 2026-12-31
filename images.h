@@ -38,6 +38,9 @@ char *images_dropped(const char *text);
 /* adds the images in this prompt to a list of content blocks */
 void images_add_blocks(json_t *list, const char *text);
 
+/* the content block for the data of an image, or NULL if it is something else */
+json_t *images_block(const char *data, size_t len);
+
 void images_free(void);
 
 #endif /* NOETTY_IMAGES_H */
